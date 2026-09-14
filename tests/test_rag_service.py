@@ -743,3 +743,96 @@ def test_decide_web_query_skips_the_router_for_a_timeless_question(monkeypatch, 
     monkeypatch.setattr(rag_service, "is_search_available", lambda: True)
     assert rag_service._decide_web_query("hi there", [], web_enabled=True) is None
     assert fake_llm["calls"] == []
+
+
+# ── Think longer ─────────────────────────────────────────────────────────────
+# Reasoning is a server-side affair: the reader is told it is happening and is
+# never shown it. These pin the filter that enforces that on every provider,
+# and the request shape that keeps it off the wire on the one provider that
+# can be asked directly.
+
+
+def test_think_filter_strips_reasoning_across_chunk_boundaries():
+    f = rag_service._ThinkFilter()
+    pieces = ["Hello <th", "ink>secret plan</thi", "nk> world", " <think>more</think>!"]
+    assert "".join(f.feed(p) for p in pieces) + f.flush() == "Hello  world !"
+
+
+def test_think_filter_keeps_a_partial_tag_that_never_closes():
+    f = rag_service._ThinkFilter()
+    assert f.feed("a < b and <thin") + f.flush() == "a < b and <thin"
+
+
+def test_think_filter_drops_an_unclosed_block():
+    f = rag_service._ThinkFilter()
+    assert f.feed("answer <think>never closed") + f.flush() == "answer "
+
+
+def test_stream_question_reasoning_announces_thinking_and_hides_deliberation(fake_llm, fake_collection):
+    fake_collection.count.return_value = 0
+    fake_llm["stream_tokens"] = ["<think>", "plan", "</think>", "Answer"]
+    events = _parse(rag_service.stream_question("c1", "hi", [], reasoning=True))
+    assert events[0] == {"type": "status", "label": "Thinking", "stage": "chat"}
+    assert "".join(e["content"] for e in events if e["type"] == "token") == "Answer"
+    assert events[-1]["type"] == "done"
+
+
+def test_stream_question_without_reasoning_emits_no_thinking_status(fake_llm, fake_collection):
+    fake_collection.count.return_value = 0
+    events = _parse(rag_service.stream_question("c1", "hi", []))
+    assert not any(e.get("label") == "Thinking" for e in events)
+
+
+def test_stream_completion_asks_groq_gpt_oss_to_hide_reasoning(monkeypatch):
+    calls = []
+
+    class _Completions:
+        @staticmethod
+        def create(**kw):
+            calls.append(kw)
+            return iter([])
+
+    class _Chat:
+        completions = _Completions
+
+    class _Client:
+        chat = _Chat
+
+    monkeypatch.setattr(
+        rag_service, "_chat_stream_attempts",
+        lambda model: [(_Client, "openai/gpt-oss-120b", "groq", None)],
+    )
+    list(rag_service._stream_completion([{"role": "user", "content": "x"}], 0.3, reasoning=True))
+    assert calls[0]["reasoning_format"] == "hidden"
+    assert calls[0]["reasoning_effort"] == "high"
+
+    calls.clear()
+    list(rag_service._stream_completion([{"role": "user", "content": "x"}], 0.3, reasoning=False))
+    assert "reasoning_format" not in calls[0] and "reasoning_effort" not in calls[0]
+
+
+def test_stream_completion_retries_plainly_if_reasoning_params_are_rejected(monkeypatch):
+    calls = []
+
+    class _Completions:
+        @staticmethod
+        def create(**kw):
+            calls.append(kw)
+            if "reasoning_format" in kw:
+                raise ValueError("400 Bad Request: unknown parameter reasoning_format")
+            return iter([])
+
+    class _Chat:
+        completions = _Completions
+
+    class _Client:
+        chat = _Chat
+
+    monkeypatch.setattr(
+        rag_service, "_chat_stream_attempts",
+        lambda model: [(_Client, "openai/gpt-oss-120b", "groq", None)],
+    )
+    monkeypatch.setattr(rag_service, "classify_error", lambda exc: rag_service.llm_provider.ErrorKind.INVALID_REQUEST)
+    events = _parse(rag_service._stream_completion([{"role": "user", "content": "x"}], 0.3, reasoning=True))
+    assert len(calls) == 2 and "reasoning_format" not in calls[1]
+    assert not any(e["type"] == "error" for e in events)

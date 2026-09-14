@@ -59,6 +59,9 @@ class ChatRequest(BaseModel):
     # Whether to allow live web grounding for this turn (user toggle).
     web_search: Optional[bool] = True
 
+    # Think longer: one slower, deeper answer. Reasoning stays server-side.
+    reasoning: Optional[bool] = False
+
     # Restrict document Q&A to these uploaded filenames (multi-doc picker).
     active_docs: Optional[List[str]] = None
 
@@ -90,6 +93,7 @@ async def chat(
             custom_instructions,
             request.web_search if request.web_search is not None else True,
             request.active_docs,
+            reasoning=bool(request.reasoning),
         ),
         media_type="text/event-stream",
         headers={

@@ -90,7 +90,7 @@ def test_simple_messages_are_served_by_the_normal_chat_stream(client, monkeypatc
 
     called = []
 
-    def fake_stream(chat_id, question, history, image=None, *a):
+    def fake_stream(chat_id, question, history, image=None, *a, reasoning=False):
         called.append(question)
         yield rag_service._sse({"type": "token", "content": "hello"})
 
@@ -272,7 +272,7 @@ def test_an_image_turn_is_delegated_to_chat_with_the_image_intact(client, monkey
 
     seen = {}
 
-    def fake_stream(chat_id, question, history, image=None, *a):
+    def fake_stream(chat_id, question, history, image=None, *a, reasoning=False):
         seen["image"] = image
         yield rag_service._sse({"type": "token", "content": "a cat"})
 
@@ -295,8 +295,8 @@ def test_style_and_document_selection_reach_the_delegated_chat(client, monkeypat
 
     seen = {}
 
-    def fake_stream(chat_id, question, history, image, style, ci, web, docs):
-        seen.update(style=style, ci=ci, web=web, docs=docs, history=history)
+    def fake_stream(chat_id, question, history, image, style, ci, web, docs, reasoning=False):
+        seen.update(style=style, ci=ci, web=web, docs=docs, history=history, reasoning=reasoning)
         yield rag_service._sse({"type": "token", "content": "ok"})
 
     monkeypatch.setattr(route, "AGENT_ORCHESTRATION_ENABLED", True)
@@ -311,6 +311,32 @@ def test_style_and_document_selection_reach_the_delegated_chat(client, monkeypat
     assert seen["web"] is False
     assert seen["docs"] == ["a.pdf"]
     assert seen["history"] == [{"role": "user", "content": "earlier"}]
+
+
+
+def test_think_longer_bypasses_orchestration_and_reaches_chat_with_the_flag(client, monkeypatch):
+    """Think-longer is one deep answer, not a plan: even a question the triage
+    would orchestrate must go straight to the chat path, carrying reasoning=True."""
+    import app.api.routes.agent as route
+    from app.services import rag_service
+
+    seen = {}
+
+    def fake_stream(chat_id, question, history, image, style, ci, web, docs, reasoning=False):
+        seen["reasoning"] = reasoning
+        yield rag_service._sse({"type": "token", "content": "ok"})
+
+    def never(*a, **k):
+        raise AssertionError("orchestrator must not run for a think-longer request")
+
+    monkeypatch.setattr(route, "AGENT_ORCHESTRATION_ENABLED", True)
+    monkeypatch.setattr("app.services.rag_service.stream_question", fake_stream)
+    monkeypatch.setattr("app.agents.orchestrator.run_task", never)
+    monkeypatch.setattr("app.agents.orchestrator.should_orchestrate", lambda q: True)
+
+    r = _post(client, question="plan and build me a full research report", reasoning=True)
+    assert r.status_code == 200
+    assert seen["reasoning"] is True
 
 
 # ── Direct image intent must survive the ROUTE, not just run_task ────────────

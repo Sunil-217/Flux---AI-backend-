@@ -1468,6 +1468,78 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+class _ThinkFilter:
+    """Removes <think>…</think> from a token stream, across chunk boundaries.
+
+    Reasoning models that leak their deliberation wrap it in these tags. The
+    reader must never see it — it is both a leak and a distraction, and it is
+    frequently wrong in ways the final answer is not. Text outside the tags
+    passes through unchanged; a tag split across two chunks is still caught.
+    """
+
+    _OPEN = "<think>"
+    _CLOSE = "</think>"
+
+    def __init__(self) -> None:
+        self._inside = False
+        self._buf = ""
+
+    @staticmethod
+    def _partial_suffix(buf: str, tag: str) -> int:
+        """Length of the longest tail of `buf` that could begin `tag`."""
+        for k in range(min(len(tag) - 1, len(buf)), 0, -1):
+            if buf.endswith(tag[:k]):
+                return k
+        return 0
+
+    def feed(self, text: str) -> str:
+        self._buf += text
+        out = []
+        while True:
+            if self._inside:
+                j = self._buf.find(self._CLOSE)
+                if j < 0:
+                    keep = self._partial_suffix(self._buf, self._CLOSE)
+                    self._buf = self._buf[-keep:] if keep else ""
+                    return "".join(out)
+                self._buf = self._buf[j + len(self._CLOSE):]
+                self._inside = False
+            else:
+                i = self._buf.find(self._OPEN)
+                if i < 0:
+                    keep = self._partial_suffix(self._buf, self._OPEN)
+                    if keep:
+                        out.append(self._buf[:-keep])
+                        self._buf = self._buf[-keep:]
+                    else:
+                        out.append(self._buf)
+                        self._buf = ""
+                    return "".join(out)
+                out.append(self._buf[:i])
+                self._buf = self._buf[i + len(self._OPEN):]
+                self._inside = True
+
+    def flush(self) -> str:
+        """End of stream: a held partial tag was real text; an open block is not."""
+        out = "" if self._inside else self._buf
+        self._buf = ""
+        return out
+
+
+def _open_stream(client, model: str, messages: list, temperature: float, attempt, extra: dict):
+    return client.chat.completions.create(
+        model=model,
+        messages=messages,
+        temperature=temperature,
+        # The fallback model's per-minute OUTPUT allowance is far smaller than
+        # the primary's, so asking it for 4096 is refused outright rather than
+        # merely queued. Each attempt gets a budget it can actually serve.
+        max_tokens=attempt.budget(4096) if attempt is not None else 4096,
+        stream=True,
+        **extra,
+    )
+
+
 def _chat_stream_attempts(model: str):
     """Return (client, model, provider) attempts for streaming chat.
 
@@ -1524,7 +1596,7 @@ def _friendly_stream_error(exc: Exception | None) -> str:
     return friendly_error(classify_error(exc))
 
 
-def _stream_completion(messages: list, temperature: float, model: str = MODEL):
+def _stream_completion(messages: list, temperature: float, model: str = MODEL, reasoning: bool = False):
     """Yield SSE 'token' events from a streaming chat completion.
 
     Catches errors at both stream-open and per-chunk so a mid-stream failure
@@ -1534,18 +1606,25 @@ def _stream_completion(messages: list, temperature: float, model: str = MODEL):
     stream = None
     last_exc = None
     for attempt_client, attempt_model, provider, attempt in _chat_stream_attempts(model):
+        # Think-longer: Groq's gpt-oss models take an explicit reasoning effort
+        # and can be told to keep the reasoning out of the stream entirely.
+        # Other providers get the ordinary request; the filter on the token
+        # loop below is what guarantees nothing leaks from them either.
+        extra = (
+            {"reasoning_effort": "high", "reasoning_format": "hidden"}
+            if reasoning and str(provider).lower() == "groq" and "gpt-oss" in str(attempt_model)
+            else {}
+        )
         try:
-            stream = attempt_client.chat.completions.create(
-                model=attempt_model,
-                messages=messages,
-                temperature=temperature,
-                # The fallback model's per-minute OUTPUT allowance is far smaller
-                # than the primary's, so asking it for 4096 is refused outright
-                # rather than merely queued. Each attempt gets a budget it can
-                # actually serve.
-                max_tokens=attempt.budget(4096) if attempt is not None else 4096,
-                stream=True,
-            )
+            try:
+                stream = _open_stream(attempt_client, attempt_model, messages, temperature, attempt, extra)
+            except Exception as exc:
+                # A provider that rejects the reasoning parameters can still
+                # answer — retry this same attempt plainly before moving on.
+                if extra and classify_error(exc) == llm_provider.ErrorKind.INVALID_REQUEST:
+                    stream = _open_stream(attempt_client, attempt_model, messages, temperature, attempt, {})
+                else:
+                    raise
             break
         except Exception as exc:
             last_exc = exc
@@ -1570,14 +1649,21 @@ def _stream_completion(messages: list, temperature: float, model: str = MODEL):
         })
         return
 
+    think = _ThinkFilter() if reasoning else None
     try:
         for chunk in stream:
             try:
                 delta = chunk.choices[0].delta.content
             except (IndexError, AttributeError):
                 delta = None
+            if delta and think is not None:
+                delta = think.feed(delta)
             if delta:
                 yield _sse({"type": "token", "content": delta})
+        if think is not None:
+            tail = think.flush()
+            if tail:
+                yield _sse({"type": "token", "content": tail})
     except Exception:
         # Mid-stream failure (timeout, dropped connection, upstream error) —
         # signal the client so it can show a clean error instead of hanging.
@@ -1612,6 +1698,7 @@ def stream_question(
     custom_instructions: str = None,
     web_search: bool = True,
     active_docs: list = None,
+    reasoning: bool = False,
 ):
     """
     Generator of SSE events for the /chat endpoint:
@@ -1686,7 +1773,11 @@ def stream_question(
             # Lower temperature → tighter, more accurate factual + multilingual
             # responses. 0.3 strikes the balance: still feels conversational,
             # but the model is less likely to drift / hallucinate / mix languages.
-            yield from _stream_completion(messages, 0.3)
+            if reasoning:
+                # Announced, not implied: the reader is told the answer is being
+                # thought through. No reasoning text itself is ever streamed.
+                yield _sse({"type": "status", "label": "Thinking", "stage": "chat"})
+            yield from _stream_completion(messages, 0.3, reasoning=reasoning)
         else:
             # Announced at the moment retrieval starts, not before: this is the
             # event that lights the Documents node in the UI.
@@ -1720,7 +1811,11 @@ def stream_question(
             messages = [{"role": "system", "content": rag_system}]
             messages.extend(history)
             messages.append({"role": "user", "content": question})
-            yield from _stream_completion(messages, 0.3)
+            if reasoning:
+                # Announced, not implied: the reader is told the answer is being
+                # thought through. No reasoning text itself is ever streamed.
+                yield _sse({"type": "status", "label": "Thinking", "stage": "chat"})
+            yield from _stream_completion(messages, 0.3, reasoning=reasoning)
 
         yield _sse({"type": "done"})
 

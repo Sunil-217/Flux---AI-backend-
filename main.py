@@ -33,6 +33,7 @@ from app.api.routes import invite
 from app.api.routes import kb
 from app.api.routes import payments
 from app.api.routes import agent
+from app.api.routes import feedback
 
 
 def _ensure_schema():
@@ -250,6 +251,7 @@ app.include_router(invite.router)      # /invite/* — invite-link check + accep
 app.include_router(kb.router)          # /api-keys/{id}/kb + /v1/rag/chat + /plans — per-app RAG
 app.include_router(payments.router)    # /admin/payment-gateways/* — payment gateway config
 app.include_router(agent.router)       # /agent/task — autonomous multi-agent orchestration
+app.include_router(feedback.router)    # /feedback — thumbs on replies; /admin/feedback summary
 
 # Telegram bridge (optional): starts a polling thread when TELEGRAM_BOT_TOKEN is set.
 from app.services.telegram_bot import start_telegram_bridge  # noqa: E402

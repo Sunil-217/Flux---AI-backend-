@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, UniqueConstraint
 
 from app.db import Base
 
@@ -218,6 +218,26 @@ class KnowledgeDocument(Base):
     chunk_count = Column(Integer, default=0, nullable=False)
     upload_uid = Column(String, nullable=False)             # prefix used for ChromaDB chunk IDs
     uploaded_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class MessageFeedback(Base):
+    """A user's thumbs-up / thumbs-down on one assistant reply.
+
+    Scoped to the user and the chat they own. Only the message id, the verdict
+    and an optional short reason are kept — never the message text — so this
+    table cannot become a second copy of conversations."""
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (UniqueConstraint("user_id", "message_id", name="uq_feedback_user_message"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    chat_id = Column(String, nullable=False, index=True)
+    message_id = Column(String, nullable=False)
+    rating = Column(Integer, nullable=False)  # 1 or -1
+    comment = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 class ChatChunk(Base):

@@ -49,6 +49,8 @@ class AgentTaskRequest(BaseModel):
     custom_instructions: Optional[str] = None
     web_search: Optional[bool] = True
     active_docs: Optional[List[str]] = None
+    # Think longer: one slower, deeper answer instead of a multi-agent plan.
+    reasoning: Optional[bool] = False
 
 
 def _sse(payload: dict) -> str:
@@ -79,6 +81,7 @@ async def agent_task(
         yield from stream_question(
             request.chat_id, request.question, history, request.image,
             request.style, custom_instructions or None, web_enabled, active_docs,
+            reasoning=bool(request.reasoning),
         )
 
     def _events():
@@ -98,7 +101,10 @@ async def agent_task(
         # A vision turn goes straight to chat: the orchestrator has no image in
         # its plan model, and routing one here would lose the picture entirely.
         # Cheap triage otherwise — a simple message never pays for the agent stack.
-        if request.image or not should_orchestrate(request.question):
+        # Think-longer is a single deep answer, not a plan: it goes straight
+        # to the chat path with reasoning switched on rather than through the
+        # agent stack.
+        if request.image or request.reasoning or not should_orchestrate(request.question):
             yield from _fallback_chat()
             yield _sse({"type": "done"})
             return
