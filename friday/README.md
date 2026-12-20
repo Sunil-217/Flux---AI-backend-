@@ -133,14 +133,16 @@ Coordinate references: [Qt high-DPI screen geometry](https://doc.qt.io/qt-6/high
 
 ## Use Friday from a phone (or a Mac, tablet, another PC)
 
-1. On the PC: open Friday, press **Phone**, then **Get a code**. Keep that window open.
-2. On the phone: open Flux, sign in, choose **Friday** and type the code. Later visits connect by themselves.
+Sign in to Flux with the same account and choose **Friday**. There is nothing to link. The PC must have been opened in Flux
+with that account once (choose Friday, click **Allow** the first time), and be on with Friday running.
 
-The PC connects out to the Flux backend (`/friday/*`), so nothing is opened on your home network. The backend only passes
-messages on. The PC checks the code or the phone's own token itself, a phone cannot switch on the PC's microphone, and risky
-steps still ask (on the PC and on the phone). **Turn off phone access** in the same window, or the bin icon in Flux, unlinks it.
+The PC connects out to the Flux backend (`/friday/*`), so nothing is opened on your home network. The backend lets only the
+owning account through and only passes messages on. **Anyone who can sign in to the account can give Friday tasks**, so keep
+its password safe. The PC shows a notice when another device connects; **Phone** in the Friday window switches this off.
+Another device cannot switch on the PC's microphone, and risky steps still ask.
 
 - The server address must be `https://`. Plain `http://` works only for a backend on this same PC.
+- Pages allowed to ask for Friday: `localhost:3000`, the live site, and `bridge_origins` in the settings file.
 - Run the backend with **one worker**: the relay keeps its connections in memory.
 - Voice on the phone uses the phone browser's own speech recognition, which needs the site to be on `https://`.
-- The phone controls Friday on the PC. A web page cannot operate the phone itself.
+- A phone controls Friday on the PC. A web page cannot operate the phone itself.

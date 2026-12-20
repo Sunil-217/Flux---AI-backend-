@@ -1,11 +1,11 @@
 """Friday from any device: a relay between a signed-in phone/tablet/laptop and Friday on the user's own PC.
 
-Friday operates a real PC, so this module only CARRIES messages and the PC keeps the last word:
+Friday operates a real PC, so this module only carries messages, and only between one account and its own PCs:
 
-* The PC connects out to us (no open port at home) and, when the person there asks for it, we hand it a one-time code.
-* The user types that code on the phone while signed in. That ties the PC to their account, and nobody else's.
-* The code (first time) or a token issued by the PC (later) is checked again BY THE PC before it accepts any task, so an
-  account password alone is not enough to reach someone's computer.
+* The PC connects out to us (no open port at home) and gets a one-time code for the page that the person there allowed.
+* The Flux page on that PC redeems the code as the signed-in user, by itself. That ties the PC to their account.
+* From then on the same account reaches it from any device, and nobody else's account does. The PC shows a notice when a
+  device connects, can switch this off, and still asks before risky steps.
 * Messages are passed through in memory and never stored or logged.
 
 PC socket      /friday/pc      register{token?,name} | new_code | data{client,data} | drop{client} | unlink
@@ -164,21 +164,31 @@ def list_devices(user: User = Depends(get_current_user), db: Session = Depends(g
 @limiter.limit("5/minute")
 async def link_device(request: Request, body: LinkRequest, user: User = Depends(get_current_user),
                       db: Session = Depends(get_db)):
-    """Type the code shown by Friday on the PC: the PC becomes one of this account's devices."""
-    bad = HTTPException(400, "That code is wrong or has expired. Get a new one from Friday on your PC.")
+    """Redeem the code Friday gave the page on that PC: the PC becomes one of this account's devices."""
+    bad = HTTPException(400, "That code is wrong or has expired.")
     link = relay.find_code(_clean_code(body.code))
     if link is None:
         raise bad
     relay.forget_code(link)                                   # one use, whatever happens next
 
-    if link.device_id is not None:                            # already linked: another phone of the same person
+    if link.device_id is not None:                            # known PC
         d = await run_in_threadpool(db.get, FridayDevice, link.device_id)
-        if d is None or d.user_id != user.id:
+        if d is None:
             raise bad
-        await link.send({"type": "code_used"})
+        if d.user_id != user.id:                              # the person at the PC signed in with another account
+            d.user_id = user.id
+            await run_in_threadpool(db.commit)
+            await run_in_threadpool(db.refresh, d)
+            for phone in list(link.clients.values()):         # the previous account loses it at once
+                await _close(phone, 4403)
         return {"device": _public(d)}
 
     def create() -> tuple[FridayDevice, str] | None:
+        # The same PC after a reinstall: replace its old, dead entry.
+        for old in db.query(FridayDevice).filter(FridayDevice.user_id == user.id, FridayDevice.name == link.name):
+            if old.id not in relay.online:
+                db.delete(old)
+        db.flush()
         if db.query(FridayDevice).filter(FridayDevice.user_id == user.id).count() >= MAX_DEVICES:
             return None
         token = secrets.token_urlsafe(32)

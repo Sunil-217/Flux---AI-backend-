@@ -16,7 +16,7 @@ from .agent import Agent, list_live_models
 from .overlay import PointerOverlay
 from . import autostart
 from .bridge import FridayBridge, TokenStore
-from .remote import RemoteError, RemoteLink, socket_url
+from .remote import RemoteLink
 from .voice import MicHub
 from .wake import WakeListener
 from .theme import ACCENT, ACCENT_2, AMBER, BORDER, GREEN, MUTED, RED, FadeMixin, Orb
@@ -743,6 +743,7 @@ class FluxLink(QtCore.QObject):
     sig_voice = Signal(bool)
     sig_approve = Signal(bool)
     sig_pair = Signal(str, object)
+    sig_phone = Signal()
 
     def start_task(self, text: str) -> None: self.sig_task.emit(text)
     def stop(self) -> None: self.sig_stop.emit()
@@ -759,14 +760,12 @@ class FluxLink(QtCore.QObject):
 
 
 class PhoneDialog(QtWidgets.QDialog):
-    """Use Friday from a phone: shows the one-time code and whether this PC is reachable."""
+    """Use Friday from a phone: how to, whether this PC is reachable, and the off switch."""
     changed = Signal(str, str)          # RemoteLink reports from its own thread
 
-    TEXT = {"off": "Phone access is off.", "connecting": "Connecting to the Flux server… (a sleeping server can take a minute)",
-            "waiting": "Type this code in Friday mode on your phone. Keep this window open. It works once, for 5 minutes.",
-            "online": "Phone access is on. Open Flux on your phone and choose Friday.",
-            "offline": "The Flux server is not reachable. Trying again…",
-            "unlinked": "This PC was removed from your Flux account."}
+    TEXT = {"connecting": "Connecting to the Flux server… (a sleeping server can take a minute)",
+            "online": "Ready. Open Flux on your phone and choose Friday.",
+            "offline": "The Flux server is not reachable. Trying again…"}
 
     def __init__(self, remote: RemoteLink, settings: config.Settings, parent=None) -> None:
         super().__init__(parent)
@@ -777,62 +776,38 @@ class PhoneDialog(QtWidgets.QDialog):
         v.setContentsMargins(28, 24, 28, 20)
         v.setSpacing(14)
         v.addWidget(label("Use Friday from your phone", "h1"))
-        v.addWidget(label("Open Flux on your phone, sign in, choose Friday and type the code. Your phone can then give Friday "
-                          "tasks on this PC and answer its approval questions. Messages travel through your Flux server; "
-                          "your screen and microphone are not sent to the phone.", "muted", True))
-        self.code = QtWidgets.QLabel("")
-        self.code.setAlignment(Qt.AlignCenter)
-        self.code.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.code.setStyleSheet(f"font-size:34px;font-weight:700;letter-spacing:6px;padding:18px;border-radius:18px;"
-                                f"background:{theme.SURFACE_2};border:1px solid {BORDER};")
-        v.addWidget(self.code)
-        self.state = label("", "muted", True)
+        v.addWidget(label("1.  On this PC, open Flux, sign in and choose Friday once.\n"
+                          "2.  On your phone, open Flux with the same account and choose Friday.", "", True))
+        v.addWidget(label("Anyone signed in to your Flux account can give Friday tasks on this PC, so keep that password safe. Messages travel through your Flux server. Your screen and microphone are not sent to the phone.", "muted", True))
+        self.state = label("", "h2", True)
         v.addWidget(self.state)
-        v.addWidget(label("Flux server", "muted"))
-        self.server = QtWidgets.QLineEdit(settings.remote_server)
-        v.addWidget(self.server)
         row = QtWidgets.QHBoxLayout()
-        self.off = QtWidgets.QPushButton("Turn off phone access")
-        self.off.clicked.connect(self._turn_off)
-        self.get = QtWidgets.QPushButton("Get a code")
-        self.get.setObjectName("primary")
-        self.get.clicked.connect(self._get_code)
-        row.addWidget(self.off)
+        self.toggle = QtWidgets.QPushButton("")
+        self.toggle.clicked.connect(self._toggle)
+        close = QtWidgets.QPushButton("Close")
+        close.setObjectName("primary")
+        close.clicked.connect(self.accept)
+        row.addWidget(self.toggle)
         row.addStretch(1)
-        row.addWidget(self.get)
+        row.addWidget(close)
         v.addLayout(row)
         self.changed.connect(self.show_state)
         self.show_state(remote.status, remote.info)
 
     def show_state(self, status: str, info: str) -> None:
-        self.code.setVisible(status == "waiting")
-        self.code.setText(f"{info[:4]} {info[4:]}" if status == "waiting" else "")
-        self.state.setText(info if status == "error" else self.TEXT.get(status, ""))
-        linked = self.remote.linked
-        self.off.setVisible(linked)
-        self.server.setEnabled(not linked and status not in ("connecting", "waiting"))
-        self.get.setEnabled(status != "connecting")
-        self.get.setText("New code" if status == "waiting" else "Link another phone" if linked else "Get a code")
-        self.adjustSize()
+        on = self.remote.enabled
+        self.state.setText("Phone access is off." if not on else info if status == "error" else
+                           self.TEXT.get(status, "Not linked yet. Start with step 1."))
+        self.toggle.setText("Turn off phone access" if on else "Turn on phone access")
 
-    def _get_code(self) -> None:
-        if not self.remote.linked:
-            address = self.server.text().strip().rstrip("/")
-            try:
-                socket_url(address)
-            except RemoteError as e:
-                self.show_state("error", str(e))
-                return
-            self.s.remote_server = self.remote.server = address
-            self.s.save()
-        self.remote.request_code()
-
-    def _turn_off(self) -> None:
-        self.remote.unlink()
-
-    def done(self, r: int) -> None:
-        self.remote.cancel_code()           # closing the window: the code on it stops working
-        super().done(r)
+    def _toggle(self) -> None:
+        self.s.phone_access = not self.remote.enabled
+        self.s.save()
+        if self.s.phone_access:
+            self.remote.enabled = True
+        else:
+            self.remote.turn_off()
+        self.show_state(self.remote.status, self.remote.info)
 
 
 class Hero(QtWidgets.QWidget):
@@ -1238,6 +1213,9 @@ class MainWindow(QtWidgets.QMainWindow):
         ln.sig_voice.connect(self.toggle_voice)
         ln.sig_approve.connect(lambda allow: self.agent.resolve_approval(allow))
         ln.sig_pair.connect(self._ask_pair)
+        ln.sig_phone.connect(self._phone_connected)
+        if self.remote is not None:
+            self.remote.on_phone = ln.sig_phone.emit
         b.phase.connect(lambda k, t: fx.publish({"type": "phase", "kind": k, "text": t}))
         b.caption.connect(lambda t: fx.publish({"type": "caption", "text": t}))
         b.heard.connect(lambda t: fx.publish({"type": "heard", "text": t}))
@@ -1251,12 +1229,18 @@ class MainWindow(QtWidgets.QMainWindow):
             fx.publish({"type": "voice", "value": bool(r and self.agent.voice)})
         b.running.connect(running)
 
+    def _phone_connected(self) -> None:
+        self.add_log("info", "Another device signed in to your Flux account connected")
+        self.tray.showMessage("Friday", "Another device signed in to your Flux account is connected. "
+                              "Not you? Turn off phone access in Friday.", app_icon(), 5000)
+
     def _ask_pair(self, origin: str, fut) -> None:
         """A browser page wants to control Friday. Only the person at the PC can allow it."""
         box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, "Friday", "Let this web page control Friday?")
         box.setInformativeText(
             f"{origin}\n\nIt will be able to give Friday tasks, which operate this PC (mouse, keyboard, screen). "
-            "Risky steps will still ask you first. Only allow your own Flux app.")
+            "Risky steps will still ask you first. Other devices signed in to the same Flux account, "
+            "such as your phone, can use it too. Only allow your own Flux app.")
         box.setStandardButtons(QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No)
         box.setDefaultButton(QtWidgets.QMessageBox.No)
         box.button(QtWidgets.QMessageBox.Yes).setText("Allow")
@@ -1268,7 +1252,10 @@ class MainWindow(QtWidgets.QMainWindow):
         box.raise_()
         box.activateWindow()
         QtWidgets.QApplication.alert(box, 0)
-        ok = box.exec() == QtWidgets.QMessageBox.Yes
+        watch = QtCore.QTimer(box)                         # nobody answered in time: do not leave a dead question open
+        watch.timeout.connect(lambda: box.reject() if fut.done() else None)
+        watch.start(500)
+        ok = box.exec() == QtWidgets.QMessageBox.Yes and not fut.done()
         if not fut.done():
             fut.set_result(ok)
         self.add_log("info", f"{origin} was {'allowed' if ok else 'refused'} as a Friday controller")
@@ -1651,7 +1638,7 @@ def run(background: bool = False) -> int:
             flux = None
     remote = None
     if flux is not None:
-        remote = RemoteLink(flux, settings.remote_server)
+        remote = flux.remote = RemoteLink(flux, settings.remote_server, enabled=settings.phone_access)
         remote.start()                                 # only if this PC was linked to a phone before
     listener = WakeListener(on_command=lambda c: bridge.wake.emit(c), on_error=lambda m: bridge.wake_error.emit(m))
     win = MainWindow(agent, bridge, pill, composer, overlay, listener, hub, dock, link, flux, remote)

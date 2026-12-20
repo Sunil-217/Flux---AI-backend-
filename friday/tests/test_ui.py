@@ -296,27 +296,23 @@ def test_flux_link_forwards_agent_events_and_runs_web_requests():
     win.hide()
 
 
-def test_phone_dialog_shows_the_code_and_drops_it_when_closed(monkeypatch):
+def test_phone_dialog_switches_access_off_and_on(monkeypatch):
     from friday.ui import PhoneDialog
     app = make()[0]
 
     class Remote:
-        status, info, linked, server, calls = "off", "", False, "", []
-        def request_code(self): self.calls.append("code")
-        def cancel_code(self): self.calls.append("cancel")
-        def unlink(self): self.calls.append("unlink")
+        status, info, enabled = "online", "", True
+        def turn_off(self): self.enabled, self.status = False, "off"
     r, s = Remote(), config.Settings(log_level="off")
-    monkeypatch.setattr(config.Settings, "save", lambda self, path=None: None)
+    saved = []
+    monkeypatch.setattr(config.Settings, "save", lambda self, path=None: saved.append(self.phone_access))
     d = PhoneDialog(r, s)
-    d.server.setText("http://192.168.1.9:8000")
-    d.get.click()
-    assert r.calls == [] and "https" in d.state.text()
-    d.server.setText("https://flux.example/")
-    d.get.click()
-    assert r.calls == ["code"] and s.remote_server == r.server == "https://flux.example"
-    d.changed.emit("waiting", "ABCD2345")
+    assert "Ready" in d.state.text()
+    d.toggle.click()
+    assert not r.enabled and "off" in d.state.text()
+    d.toggle.click()
+    assert r.enabled and saved == [False, True]
+    r.status = "offline"
+    d.changed.emit("offline", "")
     app.processEvents()
-    assert d.code.text() == "ABCD 2345" and not d.code.isHidden()
-    d.show()
-    d.close()
-    assert r.calls == ["code", "cancel"]
+    assert "not reachable" in d.state.text()

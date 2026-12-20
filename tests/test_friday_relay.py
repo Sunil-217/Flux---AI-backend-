@@ -90,9 +90,29 @@ def test_another_account_cannot_reach_list_or_remove_the_pc(env):
                 phone.receive_json()
         assert env.get("/friday/devices", headers=env.hdr[2]).json()["devices"] == []
         assert env.delete(f"/friday/devices/{device}", headers=env.hdr[2]).status_code == 404
-        pc.send_json({"type": "new_code"})                      # a second phone needs the SAME account
-        code = pc.receive_json()["code"]
-        assert env.post("/friday/link", json={"code": code}, headers=env.hdr[2]).status_code == 400
+
+
+def test_signing_in_with_another_account_on_the_pc_moves_it(env):
+    with env.websocket_connect("/friday/pc") as pc:
+        device, _ = link(env, pc)
+        with env.websocket_connect("/friday/remote") as phone:
+            assert phone_auth(env, phone, device)["type"] == "relay_ready"
+            assert pc.receive_json()["type"] == "open"
+            pc.send_json({"type": "new_code"})
+            code = pc.receive_json()["code"]
+            assert env.post("/friday/link", json={"code": code}, headers=env.hdr[2]).json()["device"]["id"] == device
+            with pytest.raises(WebSocketDisconnect):
+                phone.receive_json()
+        assert env.get("/friday/devices", headers=env.hdr[1]).json()["devices"] == []
+
+
+def test_a_reinstalled_pc_replaces_its_old_entry(env):
+    with env.websocket_connect("/friday/pc") as pc:
+        old, _ = link(env, pc)
+    with env.websocket_connect("/friday/pc") as pc:
+        new, _ = link(env, pc)
+        ids = [d["id"] for d in env.get("/friday/devices", headers=env.hdr[1]).json()["devices"]]
+        assert ids == [new]
 
 
 @pytest.mark.parametrize("first", ['{"type":"auth"}', '{"type":"auth","token":"junk","device_id":1}', "not json",

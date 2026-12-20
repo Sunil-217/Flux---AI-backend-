@@ -72,25 +72,30 @@ def env(tmp_path):
 
     def never(origin):
         f = concurrent.futures.Future()
-        f.set_result(False)
+        f.set_result(origin.startswith("http"))
         return f
     bridge = FridayBridge(ctl, TokenStore(tmp_path / "bridge.json"), "build test", never, port=0)
     assert bridge.start()
     server = FakeServer()
     seen = []
     link = RemoteLink(bridge, f"http://127.0.0.1:{server.port}", MemorySecret(), lambda s, i: seen.append((s, i)), "Home PC")
+    bridge.remote = link
     yield ctl, bridge, server, link, seen
     link.stop()
     time.sleep(0.1)
     bridge.stop()
 
 
+def get_code(link, server=None):
+    fut = asyncio.run_coroutine_threadsafe(link.link_code(server or link.server), link.bridge._loop)
+    return fut.result(5)
+
+
 def pair(server, link, client="p1"):
-    link.request_code()
-    assert wait(lambda: link.status == "waiting")
+    assert get_code(link) in ("ABCD2345", "WXYZ6789")
     server.send(type="linked", token="pc-token", device_id=7)
     server.send(type="open", client=client)
-    server.phone(client, type="hello", code=link.info)
+    server.phone(client, type="hello")
     assert wait(lambda: server.replies(client))
     return server.replies(client)[0]
 
@@ -114,46 +119,41 @@ def test_nothing_connects_until_the_person_asks(env):
     assert server.registers == [] and seen == []
 
 
-def test_code_pairs_a_phone_and_its_token_works_later(env):
+def test_same_account_works_at_once_and_the_pc_is_told(env):
     ctl, bridge, server, link, _ = env
+    told = []
+    link.on_phone = lambda: told.append(1)
     welcome = pair(server, link)
-    assert welcome["type"] == "welcome" and welcome["token"] and link.status == "online"
-    assert link.secret.get() == "pc-token"
+    assert welcome["type"] == "welcome" and "token" not in welcome and "device_id" not in welcome
+    assert link.status == "online" and link.secret.get() == "pc-token" and told == [1]
     server.phone("p1", type="task", text="open Notepad")
     assert wait(lambda: ("task", "open Notepad") in ctl.calls)
     bridge.publish({"type": "caption", "text": "hi"})
     assert wait(lambda: {"type": "caption", "text": "hi"} in server.replies("p1"))
-    server.send(type="open", client="p2")
-    server.phone("p2", type="hello", token=welcome["token"])
-    assert wait(lambda: server.replies("p2"))
-    assert server.replies("p2")[0]["type"] == "welcome" and "token" not in server.replies("p2")[0]
 
 
-def test_phone_without_code_or_token_gets_nothing(env):
-    ctl, _, server, link, _ = env
-    pair(server, link)
-    for i, hello in enumerate([{}, {"code": "ABCD2345"}, {"token": "x" * 40}, {"code": 5}]):      # the code was used up
-        c = f"bad{i}"
-        server.send(type="open", client=c)
-        server.phone(c, type="hello", **hello)
-        server.phone(c, type="task", text="evil")
-        assert wait(lambda: {"type": "drop", "client": c} in server.got)
-        assert [r["type"] for r in server.replies(c)] == ["need_code"]
-    assert ("task", "evil") not in ctl.calls
-
-
-def test_a_few_wrong_tries_burn_the_code(env):
+def test_a_page_cannot_pick_another_server_or_link_when_switched_off(env):
     _, _, server, link, _ = env
-    link.request_code()
-    assert wait(lambda: link.status == "waiting")
-    server.send(type="linked", token="t", device_id=7)
-    code = link.info
-    for i in range(6):
-        c = f"g{i}"
-        server.send(type="open", client=c)
-        server.phone(c, type="hello", code="AAAAAAAA" if i < 5 else code)
-        assert wait(lambda: server.replies(c))
-        assert server.replies(c)[0]["type"] == "need_code"
+    assert get_code(link, "https://evil.example") is None
+    link.enabled = False
+    assert get_code(link) is None and server.registers == []
+
+
+def test_the_page_on_this_pc_gets_the_code_but_a_phone_does_not(env):
+    from tests.test_bridge import hello, recv
+    _, bridge, server, link, _ = env
+
+    async def go():
+        ws = await hello(bridge)
+        _, welcome = await recv(ws, 2)
+        assert welcome["device_id"] is None
+        await ws.send(json.dumps({"type": "link_account", "server": link.server}))
+        assert await recv(ws) == [{"type": "link_code", "code": "ABCD2345"}]
+        await ws.close()
+    asyncio.run(go())
+    pair(server, link)
+    server.phone("p1", type="link_account", server=link.server)
+    assert wait(lambda: any(r["type"] == "error" for r in server.replies("p1")))
 
 
 def test_phone_cannot_switch_on_the_pc_microphone(env):
@@ -166,15 +166,14 @@ def test_phone_cannot_switch_on_the_pc_microphone(env):
 
 def test_reconnects_by_itself_and_unlink_forgets_everything(env):
     _, bridge, server, link, _ = env
-    token = pair(server, link)["token"]
+    pair(server, link)
     asyncio.run_coroutine_threadsafe(server.ws.close(), server.loop).result(5)
     assert wait(lambda: len(server.registers) == 2 and link.status == "online", 8)
     assert server.registers[1]["token"] == "pc-token"
-    link.request_code()                                          # a second phone on a linked PC
-    assert wait(lambda: link.info == "WXYZ6789")
-    link.unlink()
+    assert get_code(link) == "WXYZ6789"                          # another account page on a PC that is linked already
+    link.turn_off()
     assert wait(lambda: link.status == "off")
-    assert link.secret.get() is None and not bridge.tokens.valid(token, "flux-remote:7")
+    assert link.secret.get() is None
     assert {"type": "unlink"} in server.got
 
 

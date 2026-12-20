@@ -3,7 +3,7 @@
 A web page cannot move the mouse or capture the screen, so Friday stays a desktop program and this module opens a small
 WebSocket server that ONLY listens on 127.0.0.1. Because it can operate the whole PC, it is locked down:
 
-* Browsers must come from an allowed origin (Flux, by default http://localhost:3000). A website you happen to
+* Browsers must come from an allowed origin (Flux, by default http://localhost:3000 and the live site). A website you happen to
   visit sends its own Origin and is refused before any message is read. Clients with no Origin (scripts on this PC)
   can only use a token that was issued earlier.
 * The first time Flux connects, the user must click Allow in a dialog on the PC. That issues a random token which the
@@ -15,7 +15,8 @@ Protocol (JSON text frames)
   client -> server: hello{token?} | task{text} | stop | pause | resume | voice{on} | approve{id,allow} | ping
   server -> client: welcome{paired,token?,version,state} | pair_pending | pair_denied | phase{kind,text} | caption{text}
                     | heard{text} | step{text,state} | approval{id,text,ms} | approval_closed | running{value}
-                    | paused{value} | error{message} | pong | need_code (a phone that is not paired yet)
+                    | paused{value} | error{message} | pong
+  account linking (pages on this PC only): link_account{server} -> link_code{code|null}; see remote.py
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Protocol
 
 DEFAULT_PORT = 8765
-DEFAULT_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000")
+DEFAULT_ORIGINS = ("http://localhost:3000", "http://127.0.0.1:3000", "https://close-ai-ai.vercel.app")   # dev, and the live site
 MAX_TASK_CHARS = 2000
 HELLO_TIMEOUT_S = 10.0
 PAIR_TIMEOUT_S = 60.0
@@ -84,11 +85,6 @@ class TokenStore:
             self.tokens.clear()
             self._save()
 
-    def revoke_origins(self, prefix: str) -> None:
-        with self._lock:
-            self.tokens = {k: v for k, v in self.tokens.items() if not str(v.get("origin", "")).startswith(prefix)}
-            self._save()
-
     def _save(self) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -129,6 +125,7 @@ class FridayBridge:
         self._ready = threading.Event()
         self.error: str | None = None
         self._pairing = False
+        self.remote: Any = None              # RemoteLink, when phones may reach this PC
         self._approval_seq = 0
 
     # ---- lifecycle -------------------------------------------------------------------------
@@ -220,8 +217,7 @@ class FridayBridge:
     # ---- one browser connection ------------------------------------------------------------
     async def _handler(self, ws) -> None:
         remote = getattr(ws, "remote", False)                  # a phone, carried by the Flux server (see remote.py)
-        origin = ws.origin if remote else ws.request.headers.get("Origin") if getattr(ws, "request", None) else None
-        authed = False
+        origin = ws.request.headers.get("Origin") if getattr(ws, "request", None) else None
         try:
             raw = await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S)
             hello = self._parse(raw)
@@ -229,15 +225,8 @@ class FridayBridge:
                 await self._err(ws, "Say hello first.")
                 return
             token = hello.get("token")
-            if self.tokens.valid(token, origin):
-                authed = True
+            if remote or self.tokens.valid(token, origin):     # remote: the server checked it is this PC's own account
                 await self._welcome(ws, paired=True)
-            elif remote:
-                if not ws.take_code(hello.get("code")):
-                    await ws.send(json.dumps({"type": "need_code"}))
-                    return
-                authed = True
-                await self._welcome(ws, paired=True, token=self.tokens.issue(origin))
             elif origin is None:
                 await self._err(ws, "Not paired. Connect from the Flux page and allow it on the PC.")
                 return
@@ -257,7 +246,6 @@ class FridayBridge:
                 if not allowed:
                     await ws.send(json.dumps({"type": "pair_denied"}))
                     return
-                authed = True
                 await self._welcome(ws, paired=True, token=self.tokens.issue(origin))
             self._clients.add(ws)
             async for raw in ws:
@@ -285,6 +273,8 @@ class FridayBridge:
 
     async def _welcome(self, ws, paired: bool, token: str | None = None) -> None:
         msg: dict[str, Any] = {"type": "welcome", "paired": paired, "version": self.version, "state": self.state}
+        if self.remote is not None and not getattr(ws, "remote", False):
+            msg["device_id"] = self.remote.device_id      # so the page knows whether its account already has this PC
         if token:
             msg["token"] = token
         await ws.send(json.dumps(msg, ensure_ascii=False))
@@ -293,6 +283,14 @@ class FridayBridge:
     async def _err(ws, message: str) -> None:
         try:
             await ws.send(json.dumps({"type": "error", "message": message}))
+        except Exception:
+            pass
+
+    async def _link_account(self, ws, server: Any) -> None:
+        """The signed-in page on this PC ties the PC to its account, so the same account works from a phone."""
+        code = await self.remote.link_code(server) if self.remote is not None else None
+        try:
+            await ws.send(json.dumps({"type": "link_code", "code": code}))
         except Exception:
             pass
 
@@ -315,6 +313,8 @@ class FridayBridge:
                 c.pause()
             elif t == "resume":
                 c.resume()
+            elif t == "link_account" and not getattr(ws, "remote", False):
+                asyncio.ensure_future(self._link_account(ws, msg.get("server")))
             elif t == "voice" and getattr(ws, "remote", False):      # nobody switches on this PC's microphone from afar
                 await self._err(ws, "Voice on the PC can only be started at the PC.")
             elif t == "voice":

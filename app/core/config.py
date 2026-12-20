@@ -157,7 +157,7 @@ CORS_ORIGINS = [o.strip() for o in _CORS_RAW.split(",") if o.strip()]
 
 # ── Public base URL of the frontend (used to build invite links) ──
 # Defaults to the first configured CORS origin, then localhost. Set FRONTEND_URL
-# in production to your real site (e.g. https://close-ai.vercel.app).
+# in production to your real site (e.g. https://close-ai-ai.vercel.app).
 FRONTEND_URL = (
     os.getenv("FRONTEND_URL")
     or (CORS_ORIGINS[0] if CORS_ORIGINS else "http://localhost:3000")

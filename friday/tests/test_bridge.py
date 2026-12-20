@@ -170,7 +170,7 @@ def test_approval_can_only_answer_the_question_that_is_open(bridge):
 def test_extra_origins_come_from_settings_and_environment(monkeypatch):
     monkeypatch.setenv("FRIDAY_ALLOWED_ORIGINS", "https://flux.example.com/, not-a-url")
     assert allowed_origins(["http://localhost:4000"]) == [
-        "http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:4000", "https://flux.example.com"]
+        "http://localhost:3000", "http://127.0.0.1:3000", "https://close-ai-ai.vercel.app", "http://localhost:4000", "https://flux.example.com"]
 
 
 def test_token_store_survives_restart_and_can_be_revoked(tmp_path):

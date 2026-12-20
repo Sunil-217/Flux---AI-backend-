@@ -1,28 +1,27 @@
 """Friday from your phone: this PC connects OUT to the Flux server, so no port is opened on your network.
 
-Off until the person at the PC asks for a code ("Use Friday from your phone"). The server only carries messages;
-the checks that matter happen here, on the PC (see FridayBridge._handler):
+Same account, any device. The Flux page on this PC, which the person here allowed, ties the PC to the signed-in account
+by itself (link_account: we fetch a one-time code from the server and the page redeems it; nobody types anything). After
+that, devices signed in to that account reach Friday without further steps. That makes the account login the key, so:
 
-* a new phone must present the one-time code shown on this screen (8 characters, 5 minutes, one use, 5 tries),
-* after that it presents a token this PC issued to it, valid for that linked server account only,
-* a phone can never switch on this PC's microphone, and risky steps still need an approval.
+* the server only lets the owning account through (backend/app/api/routes/friday.py),
+* this PC shows a notice whenever another device connects, and phone access can be switched off here,
+* another device can never switch on this PC's microphone, and risky steps still need an approval.
 
 The server address must be https (plain http is accepted for this PC only, for development).
 """
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import platform
-import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .bridge import FridayBridge
 
 SERVICE = "friday-remote"
-CODE_TRIES = 5
+CODE_WAIT_S = 90.0            # a sleeping free server can take a minute to wake up
 MAX_PHONES = 5
 RETRY_MAX_S = 60.0
 
@@ -75,13 +74,6 @@ class PhoneSocket:
         self.link, self.client = link, client
         self.inbox: asyncio.Queue[str | None] = asyncio.Queue(maxsize=100)
 
-    @property
-    def origin(self) -> str:
-        return f"flux-remote:{self.link.device_id}"
-
-    def take_code(self, code: Any) -> bool:
-        return self.link.take_code(code)
-
     async def send(self, data: str) -> None:
         await self.link.send({"type": "data", "client": self.client, "data": data})
 
@@ -103,20 +95,21 @@ class PhoneSocket:
 
 class RemoteLink:
     """Keeps the outgoing connection alive on the bridge's event loop. Public methods are safe from any thread.
-    on_change(status, info): off | connecting | waiting (info=code) | online | offline | unlinked | error (info=why)."""
+    on_change(status, info): off | connecting | online | offline | unlinked | error (info=why)."""
 
     def __init__(self, bridge: FridayBridge, server: str, secret: Any = None,
-                 on_change: Callable[[str, str], None] | None = None, name: str | None = None) -> None:
+                 on_change: Callable[[str, str], None] | None = None, name: str | None = None,
+                 enabled: bool = True) -> None:
         self.bridge, self.server = bridge, server
         self.secret = secret or KeyringSecret()
         self.on_change = on_change or (lambda status, info: None)
+        self.on_phone: Callable[[], None] = lambda: None      # another device just connected
         self.name = name or platform.node() or "My PC"
         self.status, self.info = "off", ""
+        self.enabled = enabled                # the person can switch phone access off; pages then cannot link
         self.device_id: int | None = None
         self.phones: dict[str, PhoneSocket] = {}
-        self._code: str | None = None
-        self._code_until = 0.0
-        self._tries = 0
+        self._code: asyncio.Future[str] | None = None
         self._ws: Any = None
         self._want_code = False
         self._task: asyncio.Task | None = None
@@ -128,16 +121,11 @@ class RemoteLink:
 
     def start(self) -> None:
         """Reconnect at startup. Does nothing unless this PC was linked before."""
-        if self.linked:
+        if self.enabled and self.linked:
             self._call(self._ensure)
 
-    def request_code(self) -> None:
-        self._call(self._request_code)
-
-    def cancel_code(self) -> None:
-        self._call(self._cancel_code)
-
-    def unlink(self) -> None:
+    def turn_off(self) -> None:
+        self.enabled = False
         self._call(self._unlink)
 
     def stop(self) -> None:
@@ -157,22 +145,25 @@ class RemoteLink:
         if self._task is None or self._task.done():
             self._task = asyncio.ensure_future(self._run())
 
-    async def _request_code(self) -> None:
-        self._want_code = True
-        if self._ws is not None:
-            await self.send({"type": "new_code"})
-        else:
-            await self._stop(quiet=True)                        # do not sit out a long reconnect delay
-            await self._ensure()
-
-    async def _cancel_code(self) -> None:
-        self._want_code, self._code = False, None
-        if self.device_id is not None:
-            await self.send({"type": "cancel_code"})
+    async def link_code(self, server: Any) -> str | None:
+        """A one-time code for the page that asked. None when phone access is off, the page uses another server than
+        this PC trusts (the page never chooses where we connect), or the server cannot be reached."""
+        if not self.enabled or not isinstance(server, str) or server.rstrip("/") != self.server.rstrip("/"):
+            return None
+        if self._code is None or self._code.done():
+            self._code = asyncio.get_running_loop().create_future()
+            self._want_code = True
             if self._ws is not None:
-                self._set("online")
-        elif not self.linked:
-            await self._stop()
+                await self.send({"type": "new_code"})
+            else:
+                await self._stop(quiet=True)                    # do not sit out a long reconnect delay
+                await self._ensure()
+        try:
+            return await asyncio.wait_for(asyncio.shield(self._code), CODE_WAIT_S)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            self._want_code = False
 
     async def _unlink(self) -> None:
         await self.send({"type": "unlink"})
@@ -181,7 +172,6 @@ class RemoteLink:
 
     def _forget(self) -> None:
         self.secret.set(None)
-        self.bridge.tokens.revoke_origins("flux-remote:")
         self.device_id = None
 
     async def _stop(self, quiet: bool = False) -> None:
@@ -191,7 +181,7 @@ class RemoteLink:
             await asyncio.gather(task, return_exceptions=True)
         self._hang_up()
         if not quiet:
-            self._code = None
+            self._want_code = False
             self._set("off")
 
     def _hang_up(self) -> None:
@@ -213,20 +203,6 @@ class RemoteLink:
                 await ws.send(json.dumps(msg, ensure_ascii=False))
             except Exception:
                 pass
-
-    def take_code(self, code: Any) -> bool:
-        """Is this the code on the screen right now? One use; a few wrong tries burn it."""
-        if self._code is None or not isinstance(code, str) or time.monotonic() > self._code_until:
-            return False
-        given = "".join(ch for ch in code.upper() if ch.isalnum() and ch.isascii())
-        if hmac.compare_digest(given, self._code):
-            self._code, self._want_code = None, False
-            self._set("online")
-            return True
-        self._tries += 1
-        if self._tries >= CODE_TRIES:
-            self._code = None
-        return False
 
     async def _run(self) -> None:
         from websockets.asyncio.client import connect
@@ -258,9 +234,9 @@ class RemoteLink:
             finally:
                 self._hang_up()
             if not self.linked:
-                # The code expired or the server could not be reached: do not keep asking for codes on our own.
-                self._want_code, self._code = False, None
-                self._set("error", "Could not stay connected to the Flux server. Check the address and try again.")
+                # The page did not finish, or the server could not be reached: the next page visit tries again.
+                self._want_code = False
+                self._set("error", "Could not reach the Flux server. It is tried again when you open Friday in Flux.")
                 return
             self._set("offline")
             await asyncio.sleep(delay)
@@ -269,12 +245,12 @@ class RemoteLink:
     async def _on(self, msg: dict[str, Any]) -> bool | None:
         kind, client = msg["type"], str(msg.get("client"))
         if kind == "code":
-            self._code, self._tries = str(msg.get("code")), 0
-            self._code_until = time.monotonic() + min(float(msg.get("expires_in") or 300), 600)
-            self._set("waiting", self._code)
+            if self._code is not None and not self._code.done():
+                self._code.set_result(str(msg.get("code")))
         elif kind == "linked":
             self.device_id = int(msg["device_id"])
             self.secret.set(str(msg["token"]))
+            self._set("online")
         elif kind == "ready":
             self.device_id = int(msg["device_id"])
             self._set("online")
@@ -288,6 +264,7 @@ class RemoteLink:
         elif kind == "open" and self.device_id is not None and len(self.phones) < MAX_PHONES:
             phone = self.phones[client] = PhoneSocket(self, client)
             asyncio.ensure_future(self._serve_phone(phone))
+            self.on_phone()
         elif kind == "data" and client in self.phones and isinstance(msg.get("data"), str):
             phone = self.phones[client]
             if phone.inbox.full():
