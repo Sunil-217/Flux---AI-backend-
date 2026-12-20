@@ -1,0 +1,9 @@
+google-genai>=1.0
+mss>=9.0
+Pillow>=10.0
+pynput>=1.7
+PySide6-Essentials>=6.6
+sounddevice>=0.4
+keyring>=24.0
+uiautomation>=2.0
+websockets>=13
