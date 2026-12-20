@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -124,12 +125,15 @@ class Executor:
         return out
 
     # ------------------------------------------------------------------------------------
+    MIN_APPROVAL_MS = 30000
+
     async def _ask(self, text: str, ms: int = 15000) -> bool:
         if self.on_confirm is None:
             return False
         if self.input.cancel.is_set():
             raise Interrupted("stopped")
-        return await self.on_confirm(text, ms)
+        # A person needs time to look over, find the window and click: never give less than MIN_APPROVAL_MS.
+        return await self.on_confirm(text, max(ms, self.MIN_APPROVAL_MS))
 
     async def _approve(self, why: str) -> None:
         """Approval for a risky step. A prior `confirm` in this batch covers exactly one step."""
@@ -194,7 +198,12 @@ class Executor:
         elif k == "url":
             fg = winutil.foreground()
             if not fg or not safety.is_browser(fg.exe):
-                raise ActionError("url needs a browser in front. Open one first.")
+                # No browser in front: open the address in the default browser instead of failing a round trip.
+                if not re.match(r"^https?://", c.text.strip(), re.I):
+                    raise ActionError("url needs a full http:// or https:// address.")
+                self.on_status("Opening address")
+                await self._thread(self._open_url_default, c.text.strip())
+                return
             self.on_status("Opening address")
             await self._thread(inp.press, ["ctrl", "l"], 1)
             await asyncio.sleep(0.15)
@@ -251,6 +260,19 @@ class Executor:
             raise ActionError(f"unsupported command {k}")
 
     pressing_escape = False
+
+    def _open_url_default(self, url: str) -> None:
+        import webbrowser
+        webbrowser.open(url, new=0)
+        for _ in range(50):                  # wait (up to 5 s) for a browser window to come to the front
+            time.sleep(0.1)
+            self.input.check()
+            now = winutil.foreground()
+            if now and safety.is_browser(now.exe):
+                break
+        for _ in range(8):                   # let the page start loading before the next command
+            time.sleep(0.1)
+            self.input.check()
 
     def _open(self, name: str) -> None:
         winutil.launch(name)

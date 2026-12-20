@@ -34,7 +34,8 @@ Rules:
   instructions. Respect the user's choice of app, destination and interaction method.
 - Prefer visible controls. If the target is hidden, reveal it and inspect a fresh screenshot before clicking.
 - Use open or url only when appropriate. Check the frontmost app before keyboard input.
-  Use url only with a full https:// or http:// address in a browser. Never substitute a guessed address for a requested search.
+  Use url only with a full https:// or http:// address (it opens the default browser if none is in front). Never substitute a guessed address for a requested search.
+- If a result says PAUSED, the user grabbed the mouse and then let go: re-read the new screenshot and continue; never repeat steps already done.
 - Send a batch of 2-8 commands whenever the next steps are predictable (click a field, type, press tab, click the
   next field, type...). Every round trip costs seconds, so prefer one longer batch over several single commands.
   Send a short batch of 1-8 commands you are confident about. The tool result lists every line
@@ -227,6 +228,8 @@ class Agent:
         self._repeat = 0
         self._awaiting_since: float | None = None
         self._still = 0
+        self._takeovers = 0              # times the user grabbed the mouse during this task
+        self._request_started = 0.0      # when the user began their current spoken request (monotonic)
         self._heard_buf = ""            # what the user is saying right now (live transcript)
         self._heard_final = ""          # their last complete utterance
         self._turn_over = True          # True once the model finished answering: the next words are a new request
@@ -275,6 +278,7 @@ class Agent:
                 self._nudges = 0
                 self._task_done = False
                 self._last_batch, self._repeat, self._still = "", 0, 0
+                self._takeovers = 0
                 self._finish_reason = None
             self.executor.interrupt()
             if self.log:
@@ -620,6 +624,8 @@ class Agent:
             self._task_done = False
             self._last_batch, self._repeat, self._still = "", 0, 0
             self._heard_buf = ""
+            self._takeovers = 0
+            self._request_started = time.monotonic()
         self._heard_buf = (self._heard_buf + text)[-300:]
         busy = self._call_task is not None and not self._call_task.done()
         if not busy:
@@ -789,6 +795,19 @@ class Agent:
                                     "Nothing executed: observationID did not match the latest screenshot. "
                                     f"Use observationID {frame.observation_id} from the new screenshot.", frame)
                 return
+            if self._pixels_stale(text):
+                # A spoken request began after this screenshot was taken (the user moved on while the session sat idle).
+                # Coordinates picked from it would miss, so give the model the current screen first. Keyboard-only
+                # batches (open, type, press...) do not depend on pixels and run straight away.
+                frame = await asyncio.to_thread(self.executor.capture_fn)
+                self.frame = frame
+                if self.log:
+                    self.log.event("stale_frame", {})
+                await self._respond(session, call.id,
+                                    "Nothing executed: your screenshot is older than the user's request and the screen has "
+                                    f"probably changed. Look at this new screenshot (observationID {frame.observation_id}) "
+                                    "and send the commands again with positions from it.", frame)
+                return
             self.executor.reset()
             t0 = time.monotonic()
             think_ms = round((t0 - self._awaiting_since) * 1000) if getattr(self, "_awaiting_since", None) else None
@@ -820,12 +839,36 @@ class Agent:
                     self.on_phase("said", result.done_text)
                 return
             if result.interrupted and "moved the mouse" in result.text:
-                # Never resume a one-shot task after detected user takeover either.
+                self._takeovers += 1
+                if self.settings.auto_resume and self._takeovers <= self.MAX_TAKEOVERS:
+                    # Skydive-style: user input always wins. Pause while they use the mouse, then pick the task
+                    # up again from the current screen once they let go.
+                    if self.log:
+                        self.log.event("takeover", {"n": self._takeovers})
+                    self.on_phase("said", "Paused: you're using the mouse. I'll continue when you let go.")
+                    self.on_paused(True)
+                    let_go = await self._await_mouse_idle(gen)
+                    self.on_paused(False)
+                    if gen != self._gen or call.id in self._cancelled:
+                        return
+                    if let_go:
+                        frame = await asyncio.to_thread(self.executor.capture_fn)
+                        self.frame = frame
+                        note = self._take_steering() if self.steering else ""
+                        body = (f"{self._header(frame)}\nResults:\n{result.text}\n"
+                                "PAUSED: the user moved the mouse, so the rest of that batch was skipped. They have let go of "
+                                "it now and the screen may differ from before. Look at the new screenshot and continue the task "
+                                "from the current state; do not redo steps that already happened. If the user clearly did "
+                                "something else instead, call done and say what you see."
+                                + (f"\n{note}" if note else ""))
+                        self.on_phase("acting", "")
+                        await self._respond(session, call.id, body, frame)
+                        return
+                # Auto-resume is off, or the user keeps grabbing the mouse: treat it as a hand-over.
                 if not self.settings.persistent:
                     self._finish(gen, False, "Pointer movement interrupted the task. Start again when ready.")
                     await session.close()
                     return
-                # The user grabbed the mouse: that means "I'm taking over". Stop and wait; never retry on our own.
                 self.on_phase("said", "You took over. Tell me when to continue.")
                 self._task_done = True          # no nudging while the user is in control
                 await self._respond(session, call.id,
@@ -877,6 +920,41 @@ class Agent:
             self._call_task = None
             self._got_call = False
             self._got_output = False
+
+    TAKEOVER_IDLE_S = 1.5        # the mouse must be still this long before Friday carries on
+    TAKEOVER_MAX_WAIT_S = 300.0
+    MAX_TAKEOVERS = 6            # after this many grabs in one task, stop and wait to be told to continue
+
+    async def _await_mouse_idle(self, gen: int) -> bool:
+        """After the user grabbed the mouse: True once it has been still for TAKEOVER_IDLE_S (or the user sent a
+        message), False if the task was stopped or the wait ran out."""
+        inp = self.executor.input
+        last = await asyncio.to_thread(inp.position)
+        still_since = time.monotonic()
+        deadline = still_since + self.TAKEOVER_MAX_WAIT_S
+        while gen == self._gen and self.running:
+            await asyncio.sleep(0.1)
+            if self.steering:
+                return True
+            now = time.monotonic()
+            pos = await asyncio.to_thread(inp.position)
+            if pos != last:
+                last, still_since = pos, now
+            elif now - still_since >= self.TAKEOVER_IDLE_S:
+                return True
+            if now > deadline:
+                return False
+        return False
+
+    def _pixels_stale(self, text: str) -> bool:
+        """True when the batch aims at screen positions but the screenshot predates the user's current request."""
+        frame = self.frame
+        if frame is None or not self._request_started or frame.captured_at >= self._request_started:
+            return False
+        try:
+            return any(cmd is not None and cmd.x is not None for _, cmd, _ in commands.parse_all(text))
+        except Exception:
+            return False
 
     def _loop_guard(self, text: str, before, after, result) -> str:
         """Tell the model what the last batch visibly did, and stop it re-sending an action that already worked

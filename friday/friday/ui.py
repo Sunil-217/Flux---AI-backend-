@@ -522,6 +522,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.log.setCurrentText(settings.log_level)
         self.login_box = QtWidgets.QCheckBox("Start Friday in the background when I sign in to Windows")
         self.login_box.setChecked(settings.start_with_windows)
+        self.resume_box = QtWidgets.QCheckBox("Pause when I touch the mouse and carry on once I let go (otherwise Friday stops)")
+        self.resume_box.setChecked(settings.auto_resume)
         self.bridge_box = QtWidgets.QCheckBox("Let the Flux web app on this PC give Friday tasks (asks you to allow it first)")
         self.bridge_box.setChecked(settings.bridge)
         forget = QtWidgets.QPushButton("Forget all paired web pages")
@@ -529,7 +531,7 @@ class SettingsDialog(QtWidgets.QDialog):
                                         QtWidgets.QMessageBox.information(self, "Friday", "All paired web pages were removed.")))
         self.pages.addWidget(self._page("Safety & privacy", "Friday always asks before Enter, risky shortcuts and "
                                         "buttons like Send, Delete or Pay.", [
-            self.strict, self.login_box, self.bridge_box, forget, self._field("Task logs (stay on this PC)", self.log),
+            self.strict, self.resume_box, self.login_box, self.bridge_box, forget, self._field("Task logs (stay on this PC)", self.log),
             label("metrics keeps timings and command names. debug also keeps every screenshot the model saw.", "muted", True)]))
 
         box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
@@ -620,6 +622,7 @@ class SettingsDialog(QtWidgets.QDialog):
         s.strict_clicks = self.strict.isChecked()
         s.bridge = self.bridge_box.isChecked()
         s.start_with_windows = self.login_box.isChecked()
+        s.auto_resume = self.resume_box.isChecked()
         s.max_steps = self.steps.value()
         s.save()
         self.accept()

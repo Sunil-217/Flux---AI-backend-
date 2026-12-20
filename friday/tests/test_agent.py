@@ -9,8 +9,8 @@ from friday.executor import Executor
 from tests.conftest import FakeConnect, FakeInput, FakeSession, make_frame, server_content, tool_call
 
 
-def make_agent(script, approve=None, persistent=False, **kw):
-    s = config.Settings(settle=0.2, log_level="off", persistent=persistent)
+def make_agent(script, approve=None, persistent=False, auto_resume=True, **kw):
+    s = config.Settings(settle=0.2, log_level="off", persistent=persistent, auto_resume=auto_resume)
     fake_in = FakeInput()
     ex = Executor(fake_in, capture_fn=lambda: make_frame())
     sess = FakeSession(script)
@@ -342,7 +342,7 @@ def test_user_moving_the_mouse_stops_the_agent_instead_of_retrying():
     def first(sess):
         return [tool_call("click 500,500", obs_of(sess), "c1")]
 
-    agent, sess, fake_in, events = make_agent([first], persistent=True)
+    agent, sess, fake_in, events = make_agent([first], persistent=True, auto_resume=False)
 
     def grabbed(x, y, speed=0):
         raise Interrupted("you moved the mouse (expected (1, 1), now (30, 30))")
@@ -438,7 +438,7 @@ def test_one_shot_announcement_is_not_success_without_action(recovers):
 
 def test_one_shot_stops_after_user_moves_pointer():
     from friday.inputs import Interrupted
-    agent, sess, inp, events = make_agent([lambda s: [tool_call("click 500,500", obs_of(s))]])
+    agent, sess, inp, events = make_agent([lambda s: [tool_call("click 500,500", obs_of(s))]], auto_resume=False)
     def grabbed(*args, **kwargs):
         raise Interrupted("you moved the mouse")
     inp.move = grabbed
@@ -493,3 +493,84 @@ def test_voice_request_that_gets_no_action_is_pushed_and_a_finished_answer_ends_
     texts = [p.text for kind, *r in sess.sent if kind == "content" for p in r[0].parts if p.text]
     assert any("You heard the user say" in t and "open calculator please" in t for t in texts), texts
     agent.stop()
+
+
+def test_grabbing_the_mouse_pauses_then_resumes_from_a_fresh_screenshot():
+    """Skydive-style takeover: pause while the user has the mouse, carry on from the new screen once they let go."""
+    from friday.inputs import Interrupted
+    agent, sess, inp, events = make_agent(
+        [lambda s: [tool_call("click 500,500", obs_of(s), "c1")],
+         lambda s: [tool_call("done finished it", obs_of(s), "c2")]], persistent=True)
+    agent.TAKEOVER_IDLE_S = 0.1
+    paused = []
+    agent.on_paused = paused.append
+    calls = {"n": 0}
+
+    def move(x, y, speed=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise Interrupted("you moved the mouse (expected (1, 1), now (300, 300))")
+        inp.calls.append(("move", x, y))
+    inp.move = move
+    agent.start("click it")
+    try:
+        assert wait_for(lambda: paused[:2] == [True, False], timeout=8), (paused, events)
+        assert wait_for(lambda: any(k == "finished" for k, t in events), timeout=8), events
+        texts = [str(r) for kind, *r in sess.sent if kind == "tool_response"]
+        assert not any("Do not call computer again" in t for t in texts)
+        contents = [str(r) for kind, *r in sess.sent if kind == "content"]
+        assert any("PAUSED" in c for c in contents)          # the model was told, together with a new screenshot
+    finally:
+        agent.stop()
+
+
+def test_keyboard_only_batch_runs_even_when_the_screenshot_predates_the_request():
+    import time as _t
+    agent, sess, inp, events = make_agent([lambda s: [tool_call("type hello", obs_of(s), "c1")]], persistent=True)
+    agent.start("type hello")
+    try:
+        assert wait_for(lambda: ("type", "hello") in inp.calls, timeout=8), inp.calls
+        agent._request_started = _t.monotonic() + 1          # pretend a newer spoken request began after the frame
+        assert agent._pixels_stale("type x") is False
+        assert agent._pixels_stale("click 500,500") is True
+        assert agent._pixels_stale("open calculator\npress enter") is False
+    finally:
+        agent.stop()
+
+
+def test_stale_screenshot_is_replaced_before_pointer_commands_run():
+    import time as _t
+    holder = {}
+
+    def first(s):
+        _t.sleep(0.05)                                           # (Windows clock ticks are ~16 ms)
+        holder["agent"]._request_started = _t.monotonic()      # the user's request began after the frame was taken
+        return [tool_call("click 500,500", obs_of(s), "c1")]
+
+    agent, sess, inp, events = make_agent(
+        [first, lambda s: [tool_call("click 500,500", obs_of(s), "c2")], lambda s: [tool_call("done ok", obs_of(s), "c3")]],
+        persistent=True)
+    holder["agent"] = agent
+    agent.start("click")
+    try:
+        assert wait_for(lambda: any(k == "finished" for k, t in events), timeout=8), events
+        texts = [str(r) for kind, *r in sess.sent if kind == "tool_response"]
+        assert any("older than the user's request" in t for t in texts) or any(
+            "older than the user's request" in str(r) for kind, *r in sess.sent if kind == "content")
+        assert len([c for c in inp.calls if c[0] == "click"]) == 1       # only the second, fresh-aimed click ran
+    finally:
+        agent.stop()
+
+
+def test_url_opens_default_browser_when_no_browser_is_in_front(monkeypatch):
+    import asyncio, webbrowser
+    from friday import winutil
+    from friday.executor import Executor
+    from tests.conftest import FakeInput, make_frame
+    opened = []
+    state = {"browser": False}
+    monkeypatch.setattr(webbrowser, "open", lambda url, new=0: opened.append(url) or state.update(browser=True))
+    monkeypatch.setattr(winutil, "foreground", lambda: winutil.WinInfo(1, 2, "chrome" if state["browser"] else "notepad", "x"))
+    ex = Executor(FakeInput(), capture_fn=make_frame)
+    res = asyncio.run(ex.run_batch("url https://example.com", make_frame()))
+    assert not res.failed and opened == ["https://example.com"], (res.text, opened)
