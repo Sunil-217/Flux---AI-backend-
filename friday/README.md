@@ -130,3 +130,17 @@ with different display scaling and after docking; a layout change should stop th
 
 Coordinate references: [Qt high-DPI screen geometry](https://doc.qt.io/qt-6/highdpi.html) and
 [Windows MonitorFromPoint](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-monitorfrompoint).
+
+## Use Friday from a phone (or a Mac, tablet, another PC)
+
+1. On the PC: open Friday, press **Phone**, then **Get a code**. Keep that window open.
+2. On the phone: open Flux, sign in, choose **Friday** and type the code. Later visits connect by themselves.
+
+The PC connects out to the Flux backend (`/friday/*`), so nothing is opened on your home network. The backend only passes
+messages on. The PC checks the code or the phone's own token itself, a phone cannot switch on the PC's microphone, and risky
+steps still ask (on the PC and on the phone). **Turn off phone access** in the same window, or the bin icon in Flux, unlinks it.
+
+- The server address must be `https://`. Plain `http://` works only for a backend on this same PC.
+- Run the backend with **one worker**: the relay keeps its connections in memory.
+- Voice on the phone uses the phone browser's own speech recognition, which needs the site to be on `https://`.
+- The phone controls Friday on the PC. A web page cannot operate the phone itself.

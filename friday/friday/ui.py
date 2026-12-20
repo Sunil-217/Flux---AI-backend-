@@ -16,6 +16,7 @@ from .agent import Agent, list_live_models
 from .overlay import PointerOverlay
 from . import autostart
 from .bridge import FridayBridge, TokenStore
+from .remote import RemoteError, RemoteLink, socket_url
 from .voice import MicHub
 from .wake import WakeListener
 from .theme import ACCENT, ACCENT_2, AMBER, BORDER, GREEN, MUTED, RED, FadeMixin, Orb
@@ -527,7 +528,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.bridge_box = QtWidgets.QCheckBox("Let the Flux web app on this PC give Friday tasks (asks you to allow it first)")
         self.bridge_box.setChecked(settings.bridge)
         forget = QtWidgets.QPushButton("Forget all paired web pages")
-        forget.clicked.connect(lambda: (TokenStore(config.data_dir() / "bridge.json").revoke_all(),
+        live = getattr(parent, "flux", None)      # the running bridge keeps its own copy: clear that one
+        store = live.tokens if live is not None else TokenStore(config.data_dir() / "bridge.json")
+        forget.clicked.connect(lambda: (store.revoke_all(),
                                         QtWidgets.QMessageBox.information(self, "Friday", "All paired web pages were removed.")))
         self.pages.addWidget(self._page("Safety & privacy", "Friday always asks before Enter, risky shortcuts and "
                                         "buttons like Send, Delete or Pay.", [
@@ -753,6 +756,83 @@ class FluxLink(QtCore.QObject):
         fut: concurrent.futures.Future = concurrent.futures.Future()
         self.sig_pair.emit(origin, fut)
         return fut
+
+
+class PhoneDialog(QtWidgets.QDialog):
+    """Use Friday from a phone: shows the one-time code and whether this PC is reachable."""
+    changed = Signal(str, str)          # RemoteLink reports from its own thread
+
+    TEXT = {"off": "Phone access is off.", "connecting": "Connecting to the Flux server… (a sleeping server can take a minute)",
+            "waiting": "Type this code in Friday mode on your phone. Keep this window open. It works once, for 5 minutes.",
+            "online": "Phone access is on. Open Flux on your phone and choose Friday.",
+            "offline": "The Flux server is not reachable. Trying again…",
+            "unlinked": "This PC was removed from your Flux account."}
+
+    def __init__(self, remote: RemoteLink, settings: config.Settings, parent=None) -> None:
+        super().__init__(parent)
+        self.remote, self.s = remote, settings
+        self.setWindowTitle("Use Friday from your phone")
+        self.setMinimumWidth(500)
+        v = QtWidgets.QVBoxLayout(self)
+        v.setContentsMargins(28, 24, 28, 20)
+        v.setSpacing(14)
+        v.addWidget(label("Use Friday from your phone", "h1"))
+        v.addWidget(label("Open Flux on your phone, sign in, choose Friday and type the code. Your phone can then give Friday "
+                          "tasks on this PC and answer its approval questions. Messages travel through your Flux server; "
+                          "your screen and microphone are not sent to the phone.", "muted", True))
+        self.code = QtWidgets.QLabel("")
+        self.code.setAlignment(Qt.AlignCenter)
+        self.code.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.code.setStyleSheet(f"font-size:34px;font-weight:700;letter-spacing:6px;padding:18px;border-radius:18px;"
+                                f"background:{theme.SURFACE_2};border:1px solid {BORDER};")
+        v.addWidget(self.code)
+        self.state = label("", "muted", True)
+        v.addWidget(self.state)
+        v.addWidget(label("Flux server", "muted"))
+        self.server = QtWidgets.QLineEdit(settings.remote_server)
+        v.addWidget(self.server)
+        row = QtWidgets.QHBoxLayout()
+        self.off = QtWidgets.QPushButton("Turn off phone access")
+        self.off.clicked.connect(self._turn_off)
+        self.get = QtWidgets.QPushButton("Get a code")
+        self.get.setObjectName("primary")
+        self.get.clicked.connect(self._get_code)
+        row.addWidget(self.off)
+        row.addStretch(1)
+        row.addWidget(self.get)
+        v.addLayout(row)
+        self.changed.connect(self.show_state)
+        self.show_state(remote.status, remote.info)
+
+    def show_state(self, status: str, info: str) -> None:
+        self.code.setVisible(status == "waiting")
+        self.code.setText(f"{info[:4]} {info[4:]}" if status == "waiting" else "")
+        self.state.setText(info if status == "error" else self.TEXT.get(status, ""))
+        linked = self.remote.linked
+        self.off.setVisible(linked)
+        self.server.setEnabled(not linked and status not in ("connecting", "waiting"))
+        self.get.setEnabled(status != "connecting")
+        self.get.setText("New code" if status == "waiting" else "Link another phone" if linked else "Get a code")
+        self.adjustSize()
+
+    def _get_code(self) -> None:
+        if not self.remote.linked:
+            address = self.server.text().strip().rstrip("/")
+            try:
+                socket_url(address)
+            except RemoteError as e:
+                self.show_state("error", str(e))
+                return
+            self.s.remote_server = self.remote.server = address
+            self.s.save()
+        self.remote.request_code()
+
+    def _turn_off(self) -> None:
+        self.remote.unlink()
+
+    def done(self, r: int) -> None:
+        self.remote.cancel_code()           # closing the window: the code on it stops working
+        super().done(r)
 
 
 class Hero(QtWidgets.QWidget):
@@ -986,11 +1066,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def __init__(self, agent: Agent, bridge: Bridge, pill: StatusPill, composer: Composer, overlay: PointerOverlay,
                  wake: WakeListener | None = None, hub: MicHub | None = None, dock: "Dock | None" = None,
-                 link: "FluxLink | None" = None, flux: "FridayBridge | None" = None) -> None:
+                 link: "FluxLink | None" = None, flux: "FridayBridge | None" = None,
+                 remote: "RemoteLink | None" = None) -> None:
         super().__init__()
         self.agent, self.bridge, self.pill, self.composer, self.overlay = agent, bridge, pill, composer, overlay
         self.wake, self.hub, self.dock = wake, hub, dock
-        self.link, self.flux = link, flux
+        self.link, self.flux, self.remote = link, flux, remote
+        self.phone_dialog: PhoneDialog | None = None
         self.setWindowTitle("Friday")
         self.setWindowIcon(app_icon())
         self.resize(780, 680)
@@ -1014,10 +1096,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.chip = QtWidgets.QLabel(self.idle_text())
         self.chip.setStyleSheet(f"background:{theme.SURFACE_2};border:1px solid {BORDER};border-radius:13px;"
                                 f"padding:5px 14px;color:{MUTED};")
+        phone = QtWidgets.QPushButton("Phone")
+        phone.setToolTip("Use Friday from your phone")
+        phone.clicked.connect(self.open_phone)
         gear = QtWidgets.QPushButton("Settings")
         gear.clicked.connect(self.open_settings)
         head.addStretch(1)
         head.addWidget(self.chip)
+        head.addWidget(phone)
         head.addWidget(gear)
         v.addLayout(head)
 
@@ -1093,6 +1179,7 @@ class MainWindow(QtWidgets.QMainWindow):
         m = self.menuBar().addMenu("&Friday")
         m.addAction("Command bar", self.composer.present)
         m.addAction("Settings…", self.open_settings)
+        m.addAction("Use Friday from your phone…", self.open_phone)
         m.addAction("Open task logs folder", lambda: QtGui.QDesktopServices.openUrl(
             QtCore.QUrl.fromLocalFile(str(config.log_dir()))))
         m.addSeparator()
@@ -1102,6 +1189,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tm = QtWidgets.QMenu()
         tm.addAction("Command bar", self.composer.present)
         tm.addAction("Show Friday", self.bring_back)
+        tm.addAction("Use Friday from your phone…", self.open_phone)
         tm.addAction("Pause / Resume", self.toggle_pause)
         tm.addAction("Stop task", self.stop)
         tm.addSeparator()
@@ -1280,6 +1368,8 @@ class MainWindow(QtWidgets.QMainWindow):
             if self.hub is not None:
                 self.hub.stop()
             self.overlay.stop()
+            if self.remote is not None:
+                self.remote.stop()
             if self.flux is not None:
                 self.flux.stop()
             if self.dock is not None:
@@ -1330,6 +1420,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.showNormal()
         self.raise_()
         self.activateWindow()
+
+    def open_phone(self) -> None:
+        if self.remote is None:
+            QtWidgets.QMessageBox.information(self, "Friday", "Turn on \u201cLet the Flux web app give Friday tasks\u201d in "
+                                              "Settings > Safety & privacy, then restart Friday.")
+            return
+        if self.phone_dialog is None:
+            self.phone_dialog = PhoneDialog(self.remote, self.agent.settings, self)
+            self.remote.on_change = lambda status, info: self.phone_dialog.changed.emit(status, info)
+        self.phone_dialog.show_state(self.remote.status, self.remote.info)
+        self.phone_dialog.show()
+        self.phone_dialog.raise_()
+        self.phone_dialog.activateWindow()
 
     def open_settings(self) -> None:
         self.agent.stop()
@@ -1546,8 +1649,12 @@ def run(background: bool = False) -> int:
         if not flux.start():
             print(f"Flux bridge could not start on port {settings.bridge_port}: {flux.error}", file=sys.stderr)
             flux = None
+    remote = None
+    if flux is not None:
+        remote = RemoteLink(flux, settings.remote_server)
+        remote.start()                                 # only if this PC was linked to a phone before
     listener = WakeListener(on_command=lambda c: bridge.wake.emit(c), on_error=lambda m: bridge.wake_error.emit(m))
-    win = MainWindow(agent, bridge, pill, composer, overlay, listener, hub, dock, link, flux)
+    win = MainWindow(agent, bridge, pill, composer, overlay, listener, hub, dock, link, flux, remote)
     if settings.show_dock:
         dock.place_default(settings.dock_pos)
         dock.show()

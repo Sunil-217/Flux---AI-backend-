@@ -15,7 +15,7 @@ Protocol (JSON text frames)
   client -> server: hello{token?} | task{text} | stop | pause | resume | voice{on} | approve{id,allow} | ping
   server -> client: welcome{paired,token?,version,state} | pair_pending | pair_denied | phase{kind,text} | caption{text}
                     | heard{text} | step{text,state} | approval{id,text,ms} | approval_closed | running{value}
-                    | paused{value} | error{message} | pong
+                    | paused{value} | error{message} | pong | need_code (a phone that is not paired yet)
 """
 from __future__ import annotations
 
@@ -82,6 +82,11 @@ class TokenStore:
     def revoke_all(self) -> None:
         with self._lock:
             self.tokens.clear()
+            self._save()
+
+    def revoke_origins(self, prefix: str) -> None:
+        with self._lock:
+            self.tokens = {k: v for k, v in self.tokens.items() if not str(v.get("origin", "")).startswith(prefix)}
             self._save()
 
     def _save(self) -> None:
@@ -214,7 +219,8 @@ class FridayBridge:
 
     # ---- one browser connection ------------------------------------------------------------
     async def _handler(self, ws) -> None:
-        origin = ws.request.headers.get("Origin") if getattr(ws, "request", None) else None
+        remote = getattr(ws, "remote", False)                  # a phone, carried by the Flux server (see remote.py)
+        origin = ws.origin if remote else ws.request.headers.get("Origin") if getattr(ws, "request", None) else None
         authed = False
         try:
             raw = await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S)
@@ -226,6 +232,12 @@ class FridayBridge:
             if self.tokens.valid(token, origin):
                 authed = True
                 await self._welcome(ws, paired=True)
+            elif remote:
+                if not ws.take_code(hello.get("code")):
+                    await ws.send(json.dumps({"type": "need_code"}))
+                    return
+                authed = True
+                await self._welcome(ws, paired=True, token=self.tokens.issue(origin))
             elif origin is None:
                 await self._err(ws, "Not paired. Connect from the Flux page and allow it on the PC.")
                 return
@@ -303,6 +315,8 @@ class FridayBridge:
                 c.pause()
             elif t == "resume":
                 c.resume()
+            elif t == "voice" and getattr(ws, "remote", False):      # nobody switches on this PC's microphone from afar
+                await self._err(ws, "Voice on the PC can only be started at the PC.")
             elif t == "voice":
                 c.set_voice(bool(msg.get("on")))
             elif t == "approve":

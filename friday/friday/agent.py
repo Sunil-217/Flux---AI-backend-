@@ -227,6 +227,7 @@ class Agent:
         self._last_batch = ""
         self._repeat = 0
         self._awaiting_since: float | None = None
+        self._sent_at: float | None = None       # when the model last got something to answer (for the think_ms metric)
         self._still = 0
         self._takeovers = 0              # times the user grabbed the mouse during this task
         self._request_started = 0.0      # when the user began their current spoken request (monotonic)
@@ -629,7 +630,7 @@ class Agent:
         self._heard_buf = (self._heard_buf + text)[-300:]
         busy = self._call_task is not None and not self._call_task.done()
         if not busy:
-            self._awaiting_since = time.monotonic()
+            self._awaiting_since = self._sent_at = time.monotonic()
 
     def _utterance_done(self) -> None:
         """The model began to answer: what was heard so far is the request."""
@@ -697,7 +698,7 @@ class Agent:
                         since = self._awaiting_since
                         limit = self.VOICE_SILENCE_S if self.voice else self.SILENCE_S
                         if since is not None and time.monotonic() - since > limit:
-                            self._awaiting_since = time.monotonic()
+                            self._awaiting_since = self._sent_at = time.monotonic()
                             task = self.last_task or self._heard_buf.strip() or self._heard_final
                             if retries < 2 and task:
                                 retries += 1
@@ -810,7 +811,7 @@ class Agent:
                 return
             self.executor.reset()
             t0 = time.monotonic()
-            think_ms = round((t0 - self._awaiting_since) * 1000) if getattr(self, "_awaiting_since", None) else None
+            think_ms = round((t0 - self._sent_at) * 1000) if self._sent_at else None
             before = self.frame
             result = await self.executor.run_batch(text, self.frame)
             self.recent.extend(result.ran)
@@ -1001,7 +1002,7 @@ class Agent:
         await session.send_tool_response(function_responses=[types.FunctionResponse(
             id=call_id, name="computer", scheduling=types.FunctionResponseScheduling.SILENT,
             response={"output": "Commands ran. The results and a new screenshot follow."})])
-        self._awaiting_since = time.monotonic()
+        self._awaiting_since = self._sent_at = time.monotonic()
         parts = [types.Part(inline_data=types.Blob(data=frame.jpeg, mime_type="image/jpeg"))]
         if zoom:
             parts.append(types.Part(inline_data=types.Blob(data=zoom, mime_type="image/jpeg")))
@@ -1019,7 +1020,7 @@ class Agent:
         self._got_call = False
         self._caption = ""
         if turn_complete:                    # a voice-session greeting waits for the user, not for the model
-            self._awaiting_since = time.monotonic()
+            self._awaiting_since = self._sent_at = time.monotonic()
         await session.send_client_content(turns=types.Content(role="user", parts=[
             types.Part(inline_data=types.Blob(data=frame.jpeg, mime_type="image/jpeg")),
             types.Part(text=f"{self._header(frame)}\n{text}")]), turn_complete=turn_complete)

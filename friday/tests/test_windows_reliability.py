@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from friday import config, safety, screen
+from friday import config, executor, safety, screen
 from friday.executor import Executor
 from tests.conftest import FakeInput, make_frame
 
@@ -141,3 +141,23 @@ def test_unverifiable_field_types_only_after_approval(monkeypatch):
     result = asyncio.run(ex.run_batch("type hello", make_frame()))
     assert not result.failed and asked and "verify" in asked[0].lower()
     assert any(c[0] == "type" for c in inp.calls)
+
+
+def test_targets_under_fridays_own_panel_are_clicked_through(monkeypatch):
+    """The status panel is hidden from screenshots, so the model cannot avoid it: clicks must reach the app below."""
+    import contextlib
+    aside = []
+
+    @contextlib.contextmanager
+    def see_through(*points):
+        aside.append(points)
+        yield
+        aside.pop()
+    monkeypatch.setattr(executor.winutil, "see_through", see_through)
+    monkeypatch.setattr(executor.winutil, "window_at", lambda x, y: SimpleNamespace(
+        pid=1 if aside else executor.winutil.OWN_PID, exe="chrome", title="YouTube", hwnd=1))
+    inp = FakeInput()
+    inp.click = lambda *a: inp.calls.append(("click", bool(aside)))
+    result = asyncio.run(Executor(inp, capture_fn=make_frame).run_batch("click 500,40", make_frame()))
+    assert not result.failed, result.lines
+    assert ("click", True) in inp.calls and aside == []

@@ -39,6 +39,7 @@ from app.models import (
     ApiKey,
     AuditLog,
     Broadcast,
+    FridayDevice,
     Invite,
     KnowledgeDocument,
     OtpCode,
@@ -506,6 +507,7 @@ def delete_user(
     db.query(UserChats).filter(UserChats.user_id == u.id).delete()
     db.query(UserMemory).filter(UserMemory.user_id == u.id).delete()
     db.query(ApiKey).filter(ApiKey.user_id == u.id).delete()
+    db.query(FridayDevice).filter(FridayDevice.user_id == u.id).delete()
     db.query(SharedChat).filter(SharedChat.owner_id == u.id).delete()
     db.query(OtpCode).filter(OtpCode.email == u.email).delete()
     _record(db, admin, "user.delete", u, detail=f"deleted account {target_email}")

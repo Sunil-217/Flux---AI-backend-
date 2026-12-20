@@ -43,6 +43,7 @@ class Settings:
     bridge: bool = True                 # let the Flux web app (this PC only, after you allow it) drive Friday
     bridge_port: int = 8765
     bridge_origins: list = field(default_factory=list)   # extra web origins allowed besides http://localhost:3000
+    remote_server: str = "https://flux-ai-backend-k3h0.onrender.com"   # carries phone <-> PC; unused until you link a phone
     show_dock: bool = True              # floating Friday button (click to open the command bar)
     dock_pos: list = field(default_factory=list)   # [x, y] where you dragged it
     onboarded: bool = False

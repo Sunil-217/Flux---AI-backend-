@@ -150,14 +150,21 @@ class Executor:
         return seen.to_pixels(gx, gy)
 
     def _guard_target(self, seen: screen.Frame, gx: float, gy: float, px: int, py: int) -> safety.Probe:
-        w = winutil.window_at(px, py)
-        if w and w.pid == winutil.OWN_PID:
-            raise ActionError("That spot is Friday's own panel. Click somewhere else.")
-        fut = safety.probe_async(px, py)         # the UI Automation lookup runs while we re-capture the screen
-        now = self.capture_fn()
-        if screen.change(seen, now, around=(gx, gy), radius=36) > TARGET_CHANGED:
-            raise ActionError("The screen changed near that target since your last screenshot. Look at the new one.")
-        return safety.probe_result(fut)
+        with winutil.see_through((px, py)):
+            w = winutil.window_at(px, py)
+            if w and w.pid == winutil.OWN_PID:
+                raise ActionError("That is Friday's own window. Work in the other app, or press alt+tab to reach it.")
+            fut = safety.probe_async(px, py)     # the UI Automation lookup runs while we re-capture the screen
+            now = self.capture_fn()
+            if screen.change(seen, now, around=(gx, gy), radius=36) > TARGET_CHANGED:
+                raise ActionError("The screen changed near that target since your last screenshot. Look at the new one.")
+            return safety.probe_result(fut)
+
+    @staticmethod
+    def _through(points: tuple, fn, *args) -> None:
+        """Run a mouse action with Friday's own floating panels out of the way at those points."""
+        with winutil.see_through(*points):
+            fn(*args)
 
     async def _run_one(self, c: Command, seen: screen.Frame, out: BatchResult) -> None:
         k = c.kind
@@ -220,13 +227,14 @@ class Executor:
             await self._click(c, seen, out)
         elif k == "drag":
             p1, p2 = self._px(seen, c.x, c.y), self._px(seen, c.x2, c.y2)
-            for p in (p1, p2):
-                w = winutil.window_at(*p)
-                if w and w.pid == winutil.OWN_PID:
-                    raise ActionError("That spot is Friday's own panel.")
+            with winutil.see_through(p1, p2):
+                for p in (p1, p2):
+                    w = winutil.window_at(*p)
+                    if w and w.pid == winutil.OWN_PID:
+                        raise ActionError("That is Friday's own window.")
             self.on_status("Dragging")
             self.on_pointer(p1[0], p1[1], "move")
-            await self._thread(inp.drag, p1[0], p1[1], p2[0], p2[1], 1200.0 * self.speed_factor)
+            await self._thread(self._through, (p1, p2), inp.drag, p1[0], p1[1], p2[0], p2[1], 1200.0 * self.speed_factor)
             self.on_pointer(p2[0], p2[1], "move")
             out.last_point = (c.x2, c.y2)
         elif k == "scroll":
@@ -235,7 +243,7 @@ class Executor:
                 await self._thread(inp.move, px, py, 3000.0)
                 out.last_point = (c.x, c.y)
             self.on_status("Scrolling")
-            await self._thread(inp.scroll, c.direction, c.count)
+            await self._thread(self._through, (inp.position(),), inp.scroll, c.direction, c.count)
         elif k == "type":
             await self._type(c)
         elif k == "press":
@@ -307,7 +315,7 @@ class Executor:
         if c.x is not None:
             await self._thread(inp.move, px, py, c.speed * self.speed_factor)
         self.on_pointer(px, py, "click")
-        await self._thread(inp.click, c.button, c.count)
+        await self._thread(self._through, ((px, py),), inp.click, c.button, c.count)
         out.last_point = (gx, gy)
 
     async def _type(self, c: Command) -> None:

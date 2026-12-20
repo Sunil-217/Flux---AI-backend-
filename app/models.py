@@ -89,6 +89,19 @@ class SharedChat(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class FridayDevice(Base):
+    """A PC running Friday that the user linked to their account, so their phone can reach it.
+    Only the SHA-256 of the PC's token is stored."""
+
+    __tablename__ = "friday_devices"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)  # references users.id
+    name = Column(String, nullable=False)
+    token_hash = Column(String, unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ApiKey(Base):
     """A developer API key (platform feature: users call Close AI like OpenAI).
 

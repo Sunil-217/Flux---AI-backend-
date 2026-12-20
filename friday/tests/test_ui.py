@@ -294,3 +294,29 @@ def test_flux_link_forwards_agent_events_and_runs_web_requests():
     app.processEvents()
     assert answers == [False]
     win.hide()
+
+
+def test_phone_dialog_shows_the_code_and_drops_it_when_closed(monkeypatch):
+    from friday.ui import PhoneDialog
+    app = make()[0]
+
+    class Remote:
+        status, info, linked, server, calls = "off", "", False, "", []
+        def request_code(self): self.calls.append("code")
+        def cancel_code(self): self.calls.append("cancel")
+        def unlink(self): self.calls.append("unlink")
+    r, s = Remote(), config.Settings(log_level="off")
+    monkeypatch.setattr(config.Settings, "save", lambda self, path=None: None)
+    d = PhoneDialog(r, s)
+    d.server.setText("http://192.168.1.9:8000")
+    d.get.click()
+    assert r.calls == [] and "https" in d.state.text()
+    d.server.setText("https://flux.example/")
+    d.get.click()
+    assert r.calls == ["code"] and s.remote_server == r.server == "https://flux.example"
+    d.changed.emit("waiting", "ABCD2345")
+    app.processEvents()
+    assert d.code.text() == "ABCD 2345" and not d.code.isHidden()
+    d.show()
+    d.close()
+    assert r.calls == ["code", "cancel"]

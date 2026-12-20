@@ -1,6 +1,7 @@
 """Thin Win32 helpers: DPI, foreground/under-pointer windows, capture exclusion, app launching."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import os
@@ -21,6 +22,10 @@ user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.IsWindow.argtypes = [wt.HWND]
 user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 user32.SetWindowDisplayAffinity.argtypes = [wt.HWND, wt.DWORD]
+user32.GetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+user32.SetWindowLongPtrW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_ssize_t]
+user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
 kernel32.OpenProcess.restype = wt.HANDLE
 kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
 kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
@@ -141,6 +146,45 @@ def activate(hwnd: int) -> bool:
 def exclude_from_capture(hwnd: int, on: bool = True) -> bool:
     """Hide a window from screenshots (WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+)."""
     return bool(user32.SetWindowDisplayAffinity(int(hwnd), 0x11 if on else 0))
+
+
+def _own_overlays_at(points: tuple[tuple[int, int], ...]) -> list[int]:
+    """Friday's floating panels (hidden from screenshots) that cover any of these screen points."""
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def visit(hwnd, _):
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == OWN_PID and user32.IsWindowVisible(hwnd):
+            affinity, r = wt.DWORD(), wt.RECT()
+            user32.GetWindowDisplayAffinity(wt.HWND(hwnd), ctypes.byref(affinity))
+            user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(r))
+            if affinity.value == 0x11 and any(r.left <= x < r.right and r.top <= y < r.bottom for x, y in points):
+                found.append(int(hwnd))
+        return True
+    user32.EnumWindows(visit, 0)
+    return found
+
+
+@contextlib.contextmanager
+def see_through(*points: tuple[int, int]):
+    """Let mouse input at these points pass through Friday's own floating panels to the app underneath.
+
+    The panels are hidden from screenshots, so the model cannot know they are there: without this, a target behind the
+    status panel (a site's search box, a tab, a title bar) could never be clicked. It also means the agent can never
+    press Friday's own Approve button. Windows the model CAN see (the main window, dialogs) are not affected."""
+    changed: list[tuple[int, int]] = []
+    try:
+        for hwnd in _own_overlays_at(points):
+            style = user32.GetWindowLongPtrW(wt.HWND(hwnd), -20)            # GWL_EXSTYLE
+            if not style & 0x20:                                              # WS_EX_TRANSPARENT
+                user32.SetWindowLongPtrW(wt.HWND(hwnd), -20, style | 0x20 | 0x80000)   # + WS_EX_LAYERED
+                changed.append((hwnd, style))
+        yield
+    finally:
+        for hwnd, style in changed:
+            user32.SetWindowLongPtrW(wt.HWND(hwnd), -20, style)
 
 
 def screen_size() -> tuple[int, int]:
