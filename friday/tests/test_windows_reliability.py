@@ -125,3 +125,19 @@ def test_capture_failure_does_not_reconnect():
         assert any("Selected display" in text for k, text in events if k == "failed")
     finally:
         agent.stop()
+
+
+def test_unverifiable_field_types_only_after_approval(monkeypatch):
+    monkeypatch.setattr(safety, "focused_is_password", lambda: None)
+    asked = []
+
+    async def yes(text, ms):
+        asked.append(text)
+        return True
+
+    inp = FakeInput()
+    ex = Executor(inp, capture_fn=make_frame)
+    ex.on_confirm = yes
+    result = asyncio.run(ex.run_batch("type hello", make_frame()))
+    assert not result.failed and asked and "verify" in asked[0].lower()
+    assert any(c[0] == "type" for c in inp.calls)

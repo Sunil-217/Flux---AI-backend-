@@ -1171,6 +1171,12 @@ class MainWindow(QtWidgets.QMainWindow):
         box.button(QtWidgets.QMessageBox.Yes).setText("Allow")
         box.button(QtWidgets.QMessageBox.No).setText("Don't allow")
         box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        # Friday often starts in the background, so Windows will not hand the dialog focus by itself. Show it on
+        # top and flash its taskbar button so the person at the PC actually sees it before the 60 s pairing timeout.
+        box.show()
+        box.raise_()
+        box.activateWindow()
+        QtWidgets.QApplication.alert(box, 0)
         ok = box.exec() == QtWidgets.QMessageBox.Yes
         if not fut.done():
             fut.set_result(ok)

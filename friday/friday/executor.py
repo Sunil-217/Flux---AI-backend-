@@ -293,11 +293,13 @@ class Executor:
         if fg and fg.pid == winutil.OWN_PID:
             raise ActionError("Friday's own window has focus. Click the target app first.")
         password = await self._thread(safety.focused_is_password)
-        if password is None:
-            raise ActionError("Cannot verify the focused field. Click a supported text field or type manually.")
         if password:
             raise ActionError("A password field is focused. Ask the user to type it themselves.")
-        if fg and safety.is_shell(fg.exe):
+        if password is None:
+            # Windows cannot tell us what kind of field this is (browsers, custom editors). Don't dead-end the task:
+            # one short approval from the person at the PC, who can see whether it is a password box.
+            await self._approve(f"Can't verify this field. Type into {fg.title or fg.exe if fg else 'the focused field'}: {c.text[:80]}")
+        elif fg and safety.is_shell(fg.exe):
             await self._approve(f"Type into {fg.title or fg.exe}: {c.text[:80]}")
         self.on_status("Typing")
         await self._thread(self.input.type_text, c.text)
