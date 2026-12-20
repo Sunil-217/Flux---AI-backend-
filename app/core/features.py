@@ -31,6 +31,7 @@ DEFAULT_FEATURES: dict[str, bool] = {
     "insights": True,       # usage insights
     "api_keys": True,       # developer API keys
     "code_mode": True,      # Code mode (desktop)
+    "friday_mode": True,    # Friday mode (local Windows companion, desktop)
     # ── Chat & data preferences (Settings) ──
     "response_style": True,       # Settings → Chat → response style
     "custom_instructions": True,  # Settings → Chat → custom instructions
