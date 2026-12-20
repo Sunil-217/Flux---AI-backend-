@@ -43,7 +43,7 @@ class MicHub:
     """
     CHUNK_S = 0.1
 
-    def __init__(self, buffer_seconds: float = 4.0, stream_factory=None) -> None:
+    def __init__(self, buffer_seconds: float = 12.0, stream_factory=None) -> None:
         self.ring: collections.deque[bytes] = collections.deque(maxlen=max(1, round(buffer_seconds / self.CHUNK_S)))
         self.muted = False
         self._sub: Callable[[bytes], None] | None = None

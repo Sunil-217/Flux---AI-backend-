@@ -155,3 +155,38 @@ def test_zoom_returns_region_to_the_agent_and_changes_nothing():
     assert res.zoom == (300, 100, 700, 400) and not res.failed and not res.touched_desktop
     jpeg = screen.capture_region(make_frame(), res.zoom)
     assert jpeg is None or jpeg[:2] == b"\xff\xd8"           # a real JPEG (None only if the grab is unavailable)
+
+
+def test_typing_still_works_after_the_hotkey_library_is_loaded(monkeypatch):
+    """The real app loads pynput (hotkeys) and uiautomation. Both change ctypes.windll.user32 for the whole process."""
+    import uiautomation                          # noqa: F401
+    from pynput import keyboard                  # noqa: F401
+    from friday import inputs
+    sent = []
+    monkeypatch.setattr(inputs, "_send", lambda *a: sent.extend(a))
+    inputs.InputDriver().type_text("Hi தமிழ்")
+    assert len(sent) == 2 + 2 + 2 + 2 + 10       # Shift down/up, H, i, space, five Tamil characters
+    array = (inputs.INPUT * 1)(sent[0])
+    inputs.user32.SendInput.argtypes[1].from_param(array)      # our own argument types are still in place
+
+
+def test_typing_stops_when_another_window_comes_forward(monkeypatch):
+    from friday import inputs
+    windows = iter([1, 1, 1, 2])
+    class User32:
+        def GetForegroundWindow(self): return next(windows)
+        def __getattr__(self, name): return getattr(real, name)
+    real = inputs.user32
+    monkeypatch.setattr(inputs, "user32", User32())
+    monkeypatch.setattr(inputs, "_send", lambda *a: None)
+    with pytest.raises(inputs.InputError, match="Only 'ab' was typed"):
+        inputs.InputDriver().type_text("abcd")
+
+
+@pytest.mark.parametrize("value,wrong", [
+    ("control of his PC", True), ("control of this PC", False), ("notes\ncontrol of this PC", False),
+    ("something else entirely", False), (None, False)])
+def test_lost_characters_are_noticed(monkeypatch, value, wrong):
+    from friday import safety
+    monkeypatch.setattr(safety, "_focused_value", lambda: value)
+    assert bool(safety.typed_wrong("control of this PC")) is wrong

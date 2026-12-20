@@ -8,28 +8,19 @@ from friday.voice import MicHub
 
 
 def test_parse_line():
-    assert wake.parse_line("HEARD|cmd|0.93|friday shutdown") == ("HEARD", "cmd", 0.93, "friday shutdown")
+    assert wake.parse_line("HEARD|cmd|0.93|0.9|1.20|friday shutdown") == ("HEARD", ("cmd", 0.93, 0.9, 1.2, "friday shutdown"), "")
     assert wake.parse_line("READY")[0] == "READY"
-    assert wake.parse_line("HEARD|cmd|bad|x") is None and wake.parse_line("") is None
+    assert wake.parse_line("HEARD|cmd|bad|1|1|x") is None and wake.parse_line("") is None
 
 
-def test_classify_commands_and_threshold():
-    c = wake.classify
-    assert c("cmd", 0.97, "friday") == "wake"
-    assert c("cmd", 0.5, "friday") is None
-    assert c("cmd", 0.92, "friday shutdown") == "shutdown"
-    assert c("cmd", 0.9, "shut down friday") == "shutdown"
-    assert c("cmd", 0.9, "friday stop") == "stop" and c("cmd", 0.9, "friday pause") == "pause"
-    assert c("cmd", 0.9, "friday resume") == "resume"
-
-
-def test_wake_word_must_lead_free_speech():
-    c = wake.classify
-    assert c("dict", 0.67, "Friday open notepad and type hello") == "wake"
-    assert c("dict", 0.7, "Hey Friday what time is it") == "wake"
-    assert c("dict", 0.64, "See you on Friday for lunch") is None
-    assert c("dict", 0.3, "friday") is None
-    assert c("dict", 0.9, "Hello how are you today") is None
+def test_classify():
+    def c(grammar, conf, name, secs, text): return wake.classify(wake.Heard(grammar, conf, name, secs, text))
+    assert c("lead", 0.3, 0.8, 3, "friday ...") == "wake" and c("lead", 0.9, 0.4, 1, "friday") is None
+    assert c("cmd", 0.92, 0.9, 1.2, "friday shutdown") == "shutdown" and c("cmd", 0.65, 0.5, 1.2, "friday shutdown") is None
+    assert c("cmd", 0.9, 0.9, 1, "shut down friday") == "shutdown"
+    assert c("cmd", 0.9, 0.9, 1, "friday stop") == "stop" and c("cmd", 0.9, 0.9, 1, "friday pause") == "pause"
+    assert c("cmd", 0.83, 0.99, 2.4, "friday stop") == "wake"        # really "Friday, play a song on YouTube"
+    assert c("decoy", 0.99, 0, 1, "fried ...") is None
 
 
 def test_every_phrase_maps_to_a_known_command():
@@ -75,6 +66,7 @@ def _speech_available() -> bool:
 @pytest.mark.parametrize("text,expected", [
     ("Friday", "wake"), ("Friday shutdown", "shutdown"), ("Friday stop", "stop"),
     ("Friday open notepad and type hello", "wake"),
+    ("Friday play a song", "wake"), ("I want fried rice", None),
     ("Hello how are you today", None), ("See you on Friday for lunch", None), ("The weather is good", None)])
 def test_real_windows_recognizer_on_synthesized_speech(text, expected, tmp_path):
     """Speak the phrase with a built-in Windows voice into a wav, run the real recognizer over it."""
@@ -82,7 +74,7 @@ def test_real_windows_recognizer_on_synthesized_speech(text, expected, tmp_path)
         path = str(tmp_path / f"s{attempt}.wav")
         wake.synthesize(text, path)
         results = wake.recognize_wav(path)
-        cmds = [wake.classify(g, c, t) for g, c, t in results]
+        cmds = [wake.classify(h) for h in results]
         if (expected in cmds) if expected else all(c is None for c in cmds):
             return
     assert False, results

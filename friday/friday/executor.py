@@ -333,3 +333,6 @@ class Executor:
             await self._approve(f"Type into {fg.title or fg.exe}: {c.text[:80]}")
         self.on_status("Typing")
         await self._thread(self.input.type_text, c.text)
+        wrong = await self._thread(safety.typed_wrong, c.text)
+        if wrong:
+            raise ActionError(f"The text came out wrong. The field ends with {wrong!r}. Correct it, then continue.")

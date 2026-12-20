@@ -126,7 +126,7 @@ def make_wake(monkeypatch):
     w, h = FakeWake(), FakeHub()
     win.wake, win.hub = w, h
     calls = []
-    monkeypatch.setattr(agent, "start_voice", lambda: calls.append("voice"))
+    monkeypatch.setattr(agent, "start_voice", lambda since=None: calls.append("voice"))
     monkeypatch.setattr(agent, "cancel_task", lambda: calls.append("cancel"))
     monkeypatch.setattr(agent, "pause", lambda: calls.append("pause"))
     monkeypatch.setattr(agent, "resume", lambda: calls.append("resume"))

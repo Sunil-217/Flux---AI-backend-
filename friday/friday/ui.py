@@ -1239,7 +1239,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.wake.start()
                 if self.hub is not None:
                     try:
-                        self.hub.start()   # always-on mic: only a 4 s in-memory buffer until a session attaches
+                        self.hub.start()   # always-on mic: only a 12 s in-memory buffer until a session attaches
                     except Exception as e:
                         self.add_log("info", f"Microphone unavailable: {e}")
             else:
@@ -1260,7 +1260,7 @@ class MainWindow(QtWidgets.QMainWindow):
             except Exception:
                 pass
             self.add_log("info", "Heard \u201cFriday\u201d")
-            self.agent.start_voice()
+            self.agent.start_voice(getattr(self.wake, "spoken_at", 0.0) or None)
         elif cmd == "stop":
             self.add_log("info", "Cancelled by voice")
             self.agent.cancel_task()
@@ -1377,7 +1377,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.add_log("info", "Voice session starting")
             self.caption_buf = ""
             self._hand_back_focus()
-            QtCore.QTimer.singleShot(350, self.agent.start_voice)
+            since = time.monotonic()                       # keep what is said while the session connects
+            QtCore.QTimer.singleShot(350, lambda: self.agent.start_voice(since))
         else:
             self.stop()
 
@@ -1560,6 +1561,7 @@ def run(background: bool = False) -> int:
     if not background or not settings.onboarded:       # background start: just the dock, no window in your face
         win.show()
     win.apply_settings()
+    agent.warm_up()
     if not settings.onboarded:
         QtCore.QTimer.singleShot(250, lambda: Onboarding(settings, win).exec())
     code = app.exec()

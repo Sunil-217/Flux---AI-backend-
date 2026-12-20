@@ -15,7 +15,7 @@ import time
 from collections import deque
 from typing import Any, Callable
 
-from . import commands, config, screen, winutil
+from . import commands, config, safety, screen, winutil
 from .executor import Executor
 from .inputs import Interrupted
 from .tasklog import TaskLog
@@ -127,7 +127,19 @@ def build_config(settings: config.Settings, handle: str | None):
 API_VERSION = "v1beta"   # the Live websocket lives on v1beta; the SDK's default (v1) answers HTTP 404
 
 
+_clients: dict[tuple[str, str | None], Any] = {}
+
+
 def make_client(api_key: str):
+    """One client per key: building it takes most of a second."""
+    key = (api_key, os.environ.get("FRIDAY_GEMINI_BASE_URL"))
+    if key not in _clients:
+        _clients.clear()                                  # a changed key: do not keep the old one around
+        _clients[key] = _new_client(api_key)
+    return _clients[key]
+
+
+def _new_client(api_key: str):
     from google import genai
     from google.genai import types
     base = os.environ.get("FRIDAY_GEMINI_BASE_URL")      # development/testing only: point at a local fake server
@@ -164,6 +176,9 @@ def model_rejected(e: Exception) -> bool:
     return any(k in s for k in ("not found", "is not supported", "not supported for", "1007", "unknown model", "invalid model"))
 
 
+PREROLL_MARGIN_S = 0.5          # the recognizer reports a sentence a moment after it ended
+
+
 class Agent:
     def __init__(self, settings: config.Settings, executor: Executor | None = None,
                  connect: Callable[[str, str, Any], Any] = default_connect,
@@ -197,6 +212,7 @@ class Agent:
         self._approval: asyncio.Future | None = None
         self._speaker = None
         self._mic = None
+        self._voice_since = 0.0
         self._reset_state()
         self.executor.on_confirm = self._confirm
         self.executor.on_say = lambda s: self.on_phase("said", s)
@@ -238,6 +254,18 @@ class Agent:
         self._finish_reason: tuple[bool, str] | None = None
         self.log: TaskLog | None = None
 
+    def warm_up(self) -> None:
+        """Load the slow parts (Gemini SDK, UI Automation, screen capture) before the first request, not during it.
+        Opens no connection and no microphone."""
+        def go():
+            for step in (safety.warm_up, lambda: build_config(self.settings, None), screen.capture,
+                         lambda: make_client(self._api_key() or "")):
+                try:
+                    step()
+                except Exception:
+                    pass                                  # it will be reported when it is really needed
+        threading.Thread(target=go, name="warm-up", daemon=True).start()
+
     # ---- public API (any thread) -----------------------------------------------------------
     def start(self, text: str) -> None:
         text = text.strip()
@@ -249,8 +277,11 @@ class Agent:
             return self.steer(text, new_task=self.settings.persistent)
         self._launch(text, voice=False)
 
-    def start_voice(self) -> None:
-        """Begin listening. If a (typed) session is already open, just attach the microphone to it."""
+    def start_voice(self, since: float | None = None) -> None:
+        """Begin listening. If a (typed) session is already open, just attach the microphone to it.
+        `since` (time.monotonic) is when the user began to speak; by default, now. Nothing said after it is lost while the
+        session connects, and nothing said before it is sent."""
+        self._voice_since = since if since is not None else time.monotonic()
         if self.running:
             if not self.voice:
                 self._loop.call_soon_threadsafe(self._attach_voice)
@@ -756,12 +787,14 @@ class Agent:
                 self._speaker.start()
 
             def chunk(pcm: bytes) -> None:
+                self._voice_since = time.monotonic()       # after a reconnect, continue from here: never say it twice
                 asyncio.run_coroutine_threadsafe(
                     session.send_realtime_input(audio=types.Blob(data=pcm, mime_type="audio/pcm;rate=16000")), loop)
 
             if self.mic_hub is not None:
                 self.mic_hub.start()
-                self.mic_hub.subscribe(chunk, preroll=2.5)   # includes the words spoken right after "Friday"
+                preroll = time.monotonic() - self._voice_since + PREROLL_MARGIN_S
+                self.mic_hub.subscribe(chunk, preroll=preroll)
             else:
                 self._mic = Mic(chunk)
                 self._mic.start()

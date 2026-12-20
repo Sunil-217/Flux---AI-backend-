@@ -7,7 +7,9 @@ import math
 import threading
 import time
 
-user32 = ctypes.windll.user32
+# Our own handle. ctypes.windll is shared by the whole process, and pynput and uiautomation set their argument types on it:
+# once Friday's hotkeys were on, every typed character failed with "argument 1: TypeError: wrong type".
+user32 = ctypes.WinDLL("user32")
 ULONG_PTR = ctypes.c_size_t
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
@@ -190,11 +192,15 @@ class InputDriver:
 
     # -- keyboard --------------------------------------------------------------------------
     def type_text(self, text: str) -> None:
-        """Type one line. Characters on the current keyboard layout go out as real key presses (apps such as the new
+        """Type one line. Stops if another window comes to the front, so the rest never lands in the wrong place. Characters on the current keyboard layout go out as real key presses (apps such as the new
         Windows 11 Notepad garble fast Unicode packets: "from end" became "rrrrrr dddd"). Anything else
         (Tamil, emoji, AltGr symbols) falls back to Unicode input, slower and one character at a time."""
-        for ch in text:
+        window = user32.GetForegroundWindow()
+        for n, ch in enumerate(text):
             self.check()
+            if user32.GetForegroundWindow() != window:
+                raise InputError(f"Another window came to the front while typing. Only {text[:n]!r} was typed. "
+                                 "Go back to the right window and check the field before typing the rest.")
             if ch in "\r\n":
                 raise InputError("type takes one line; use press enter for a line break")
             r = user32.VkKeyScanW(ord(ch)) if ord(ch) < 0x10000 else -1

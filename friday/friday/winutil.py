@@ -9,8 +9,10 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+# Our own handle. ctypes.windll is shared by the whole process, and pynput and uiautomation set their argument types on it:
+# once Friday's hotkeys were on, every typed character failed with "argument 1: TypeError: wrong type".
+user32 = ctypes.WinDLL("user32")
+kernel32 = ctypes.WinDLL("kernel32")
 
 user32.GetForegroundWindow.restype = wt.HWND
 user32.WindowFromPoint.argtypes = [wt.POINT]
@@ -257,7 +259,7 @@ def parse_friday_pids(csv_text: str, own: set[int]) -> list[int]:
         pid, cmd = int(row[0]), row[1].lower()
         if pid in own:
             continue
-        if "-m friday" in cmd or "friday\\__main__" in cmd.replace("/", "\\"):
+        if "-m friday" in cmd or any(x in cmd.replace("/", "\\") for x in ("friday\\__main__", "friday\\launcher.py")):
             out.append(pid)
     return out
 
@@ -291,7 +293,7 @@ def single_instance(name: str = "Friday.SingleInstance") -> bool:
     """True for the first Friday in this Windows session, False if one is already running.
     (Several copies would all hear "Friday", all open sessions and fight over the mouse.)"""
     global _instance_handle
-    k = ctypes.windll.kernel32
+    k = kernel32
     k.CreateMutexW.restype = wt.HANDLE
     h = k.CreateMutexW(None, False, "Local\\" + name)
     if not h:

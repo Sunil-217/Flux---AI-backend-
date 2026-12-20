@@ -28,7 +28,7 @@ def selftest() -> int:
         import tempfile, os
         w = os.path.join(tempfile.mkdtemp(), "w.wav")
         wake.synthesize("Friday", w)
-        heard = [wake.classify(g, c, t) for g, c, t in wake.recognize_wav(w)]
+        heard = [wake.classify(h) for h in wake.recognize_wav(w)]
         print("wake word engine:", "OK" if "wake" in heard else f"heard {heard}")
     except Exception as e:
         print("wake word engine: unavailable:", e)

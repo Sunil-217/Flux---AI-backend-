@@ -114,12 +114,40 @@ def _focused_password() -> bool | None:
         return bool(value) if isinstance(value, (bool, int)) and value in (0, 1) else None
 
 
-def focused_is_password(timeout: float = 0.8) -> bool | None:
-    """True/False when known; None when UI Automation cannot verify the field."""
+def warm_up() -> None:
+    """The first UI Automation call takes about a second. Make it before anyone is waiting for it."""
+    focused_is_password(10.0)
+
+
+def focused_is_password(timeout: float = 3.0) -> bool | None:
+    """True/False when known; None when UI Automation cannot verify the field. Normally answers in a few ms; an app that is
+    still opening can take a second or two, and waiting is better than asking the user about an ordinary text box."""
     try:
         return _pool.submit(_focused_password).result(timeout)
     except Exception:
         return None
+
+
+def _focused_value() -> str | None:
+    import uiautomation as auto
+    with auto.UIAutomationInitializerInThread():
+        c = auto.GetFocusedControl()
+        p = c.GetPattern(auto.PatternId.ValuePattern) if c is not None else None
+        return p.Value if p is not None else None
+
+
+def typed_wrong(text: str, timeout: float = 0.5) -> str | None:
+    """What the field really says when typing lost or swapped a few characters, else None (also when it cannot be read).
+    Only near misses count: forms that reformat what you type, or search boxes that complete it, are not mistakes."""
+    import difflib
+    try:
+        value = _pool.submit(_focused_value).result(timeout)
+    except Exception:
+        return None
+    if not value or len(text) < 4 or text.lower() in value.lower():
+        return None
+    tail = value.rstrip("\r\n")[-len(text) - 2:]
+    return tail if difflib.SequenceMatcher(None, text, tail).ratio() >= 0.8 else None
 
 
 def is_shell(exe: str) -> bool:

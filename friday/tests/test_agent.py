@@ -276,7 +276,7 @@ def test_start_voice_attaches_mic_to_open_typed_session():
     assert agent.voice is False
     agent.start_voice()
     assert wait_for(lambda: hub.sub is not None)
-    assert agent.voice is True and hub.pre == 2.5
+    assert agent.voice is True and 0.4 <= hub.pre <= 1.5
     agent.stop()
     assert wait_for(lambda: hub.sub is None)
 
