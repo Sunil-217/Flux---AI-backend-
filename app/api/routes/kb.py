@@ -25,7 +25,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -41,7 +41,6 @@ from app.core.security import get_current_user
 from app.db import get_db
 from app.models import ApiKey, KnowledgeDocument, User, WidgetMessage, WidgetLead
 from app.services.chroma_service import (
-    delete_kb_collection,
     delete_kb_document_chunks,
     get_or_create_kb_collection,
 )

@@ -124,10 +124,3 @@ def working_summary(state: TaskState, limit: int = 4000) -> str:
         if out:
             blocks.append(f"### Step {sub.id} — {sub.task}\n{out}")
     return "\n\n".join(blocks)[:limit]
-
-
-# ── Task ─────────────────────────────────────────────────────────────────────
-
-def task_snapshot(state: TaskState) -> dict:
-    """Serialisable task memory: plan, statuses, failures, retries."""
-    return state.to_dict()
