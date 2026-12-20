@@ -296,23 +296,3 @@ def test_flux_link_forwards_agent_events_and_runs_web_requests():
     win.hide()
 
 
-def test_phone_dialog_switches_access_off_and_on(monkeypatch):
-    from friday.ui import PhoneDialog
-    app = make()[0]
-
-    class Remote:
-        status, info, enabled = "online", "", True
-        def turn_off(self): self.enabled, self.status = False, "off"
-    r, s = Remote(), config.Settings(log_level="off")
-    saved = []
-    monkeypatch.setattr(config.Settings, "save", lambda self, path=None: saved.append(self.phone_access))
-    d = PhoneDialog(r, s)
-    assert "Ready" in d.state.text()
-    d.toggle.click()
-    assert not r.enabled and "off" in d.state.text()
-    d.toggle.click()
-    assert r.enabled and saved == [False, True]
-    r.status = "offline"
-    d.changed.emit("offline", "")
-    app.processEvents()
-    assert "not reachable" in d.state.text()

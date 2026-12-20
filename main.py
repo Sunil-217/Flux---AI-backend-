@@ -253,7 +253,7 @@ app.include_router(kb.router)          # /api-keys/{id}/kb + /v1/rag/chat + /pla
 app.include_router(payments.router)    # /admin/payment-gateways/* — payment gateway config
 app.include_router(agent.router)       # /agent/task — autonomous multi-agent orchestration
 app.include_router(feedback.router)    # /feedback — thumbs on replies; /admin/feedback summary
-app.include_router(friday.router)      # /friday/* — Friday from a phone: relay to the user's own PC
+app.include_router(friday.router)      # /friday/command — Friday in the browser of any device
 
 # Telegram bridge (optional): starts a polling thread when TELEGRAM_BOT_TOKEN is set.
 from app.services.telegram_bot import start_telegram_bridge  # noqa: E402

@@ -16,7 +16,6 @@ Protocol (JSON text frames)
   server -> client: welcome{paired,token?,version,state} | pair_pending | pair_denied | phase{kind,text} | caption{text}
                     | heard{text} | step{text,state} | approval{id,text,ms} | approval_closed | running{value}
                     | paused{value} | error{message} | pong
-  account linking (pages on this PC only): link_account{server} -> link_code{code|null}; see remote.py
 """
 from __future__ import annotations
 
@@ -125,7 +124,6 @@ class FridayBridge:
         self._ready = threading.Event()
         self.error: str | None = None
         self._pairing = False
-        self.remote: Any = None              # RemoteLink, when phones may reach this PC
         self._approval_seq = 0
 
     # ---- lifecycle -------------------------------------------------------------------------
@@ -216,7 +214,6 @@ class FridayBridge:
 
     # ---- one browser connection ------------------------------------------------------------
     async def _handler(self, ws) -> None:
-        remote = getattr(ws, "remote", False)                  # a phone, carried by the Flux server (see remote.py)
         origin = ws.request.headers.get("Origin") if getattr(ws, "request", None) else None
         try:
             raw = await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S)
@@ -225,7 +222,7 @@ class FridayBridge:
                 await self._err(ws, "Say hello first.")
                 return
             token = hello.get("token")
-            if remote or self.tokens.valid(token, origin):     # remote: the server checked it is this PC's own account
+            if self.tokens.valid(token, origin):
                 await self._welcome(ws, paired=True)
             elif origin is None:
                 await self._err(ws, "Not paired. Connect from the Flux page and allow it on the PC.")
@@ -273,8 +270,6 @@ class FridayBridge:
 
     async def _welcome(self, ws, paired: bool, token: str | None = None) -> None:
         msg: dict[str, Any] = {"type": "welcome", "paired": paired, "version": self.version, "state": self.state}
-        if self.remote is not None and not getattr(ws, "remote", False):
-            msg["device_id"] = self.remote.device_id      # so the page knows whether its account already has this PC
         if token:
             msg["token"] = token
         await ws.send(json.dumps(msg, ensure_ascii=False))
@@ -283,14 +278,6 @@ class FridayBridge:
     async def _err(ws, message: str) -> None:
         try:
             await ws.send(json.dumps({"type": "error", "message": message}))
-        except Exception:
-            pass
-
-    async def _link_account(self, ws, server: Any) -> None:
-        """The signed-in page on this PC ties the PC to its account, so the same account works from a phone."""
-        code = await self.remote.link_code(server) if self.remote is not None else None
-        try:
-            await ws.send(json.dumps({"type": "link_code", "code": code}))
         except Exception:
             pass
 
@@ -313,10 +300,6 @@ class FridayBridge:
                 c.pause()
             elif t == "resume":
                 c.resume()
-            elif t == "link_account" and not getattr(ws, "remote", False):
-                asyncio.ensure_future(self._link_account(ws, msg.get("server")))
-            elif t == "voice" and getattr(ws, "remote", False):      # nobody switches on this PC's microphone from afar
-                await self._err(ws, "Voice on the PC can only be started at the PC.")
             elif t == "voice":
                 c.set_voice(bool(msg.get("on")))
             elif t == "approve":
