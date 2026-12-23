@@ -1472,7 +1472,11 @@ def install_hotkeys(agent: Agent, composer: Composer) -> object | None:
         return None
     last = {"t": 0.0}
 
-    def on_press(key):
+    def on_press(key, injected=False):
+        # macOS says which key presses were injected, so Friday's own typing does not pause it. Windows uses the
+        # hook below; on Linux this cannot be told apart reliably.
+        if sys.platform == "darwin" and not injected and key != keyboard.Key.esc:
+            agent.executor.input.user_typed()
         if key == keyboard.Key.esc and agent.running and not agent.executor.pressing_escape:
             now = time.monotonic()
             if now - last["t"] < 0.6:

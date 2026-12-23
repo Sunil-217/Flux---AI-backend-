@@ -32,7 +32,7 @@ UI and approvals are the same code as on Windows.
 | Needs | Allow Screen Recording, Accessibility and Microphone for the program that runs it | an X11 session (not Wayland) and `xdotool` |
 | "Friday" wake word | no (use Voice or Ctrl+Alt+Space) | no |
 | Password fields and risky buttons | read through Accessibility | not readable: typing asks for approval; turn on **Ask before clicking controls Friday can't identify** |
-| Typing pauses Friday | no, mouse only | no, mouse only |
+| Typing pauses Friday | yes (also allow Input Monitoring) | no, mouse only |
 | Friday's panel in screenshots | visible (clicks on it are refused) | visible |
 
 Phones and tablets cannot run this program. The web app's Friday mode (voice, answers, opening apps) works there.

@@ -62,7 +62,7 @@ def test_package_picks_the_right_modules_off_windows(os_name, word):
     code = f"""
 import sys, ctypes, asyncio, subprocess, PIL.Image, mss, google.genai
 sys.platform = {os_name!r}
-del ctypes.WinDLL
+if hasattr(ctypes, "WinDLL"): del ctypes.WinDLL
 from friday import agent, autostart, inputs, safety, wake, winutil
 assert winutil.__name__ == "friday.posix_win"
 assert inputs.InputDriver.__name__ == "PosixInputDriver"
@@ -74,3 +74,28 @@ assert "needs Windows" in said[0]
 """
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("os_name,counted", [("darwin", 1), ("linux", 0)])
+def test_only_real_key_presses_pause_friday_on_mac(monkeypatch, os_name, counted):
+    from types import SimpleNamespace as NS
+
+    from pynput import keyboard
+
+    from friday import ui
+
+    made = {}
+
+    class Fake:
+        def __init__(self, *a, **kw): made.setdefault("kw", kw)
+        def start(self): pass
+
+    monkeypatch.setattr(keyboard, "Listener", Fake)
+    monkeypatch.setattr(keyboard, "GlobalHotKeys", Fake)
+    monkeypatch.setattr(sys, "platform", os_name)
+    typed = []
+    agent = NS(running=False, executor=NS(input=NS(user_typed=lambda: typed.append(1))))
+    ui.install_hotkeys(agent, None)
+    made["kw"]["on_press"]("a", False)          # the user
+    made["kw"]["on_press"]("b", True)           # Friday's own typing
+    assert len(typed) == counted

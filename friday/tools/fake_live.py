@@ -81,7 +81,7 @@ class FakeLive:
             obs = re.search(r"observationID:\s*(\S+)", text)
             self.log.append(("client", text[:80].replace("\n", " | "), has_img))
             if "Task:" in text or "New request from the user:" in text:
-                task = re.split(r"Task:|New request from the user:", text)[-1].strip().splitlines()[-1]
+                task = re.split(r"Task:|New request from the user:", text)[-1].strip().splitlines()[0]
                 step = 0
             elif not has_img:
                 continue
