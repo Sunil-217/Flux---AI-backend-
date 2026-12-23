@@ -1,3 +1,6 @@
+import logging
+import uuid
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -88,8 +91,8 @@ def _ensure_schema():
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {stmt}"))
             conn.commit()
     except Exception:
-        # Non-fatal: a fresh DB already gets every column via create_all().
-        pass
+        # Non-fatal: a fresh DB already gets every column via create_all(). Logged, so a failed migration is visible.
+        logging.getLogger("flux").exception("Schema check failed")
 
 
 def _bootstrap_admins():
@@ -185,6 +188,21 @@ async def _ratelimit_handler(request: Request, exc: RateLimitExceeded):
 
 
 app.add_exception_handler(RateLimitExceeded, _ratelimit_handler)
+
+_log = logging.getLogger("flux")
+
+
+# Added before CORSMiddleware so it sits INSIDE it: an unexpected crash still answers with CORS headers, and the
+# browser shows a readable message instead of a bare "Network Error". The reference ties it to the server log.
+@app.middleware("http")
+async def _unhandled_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        ref = uuid.uuid4().hex[:8]
+        _log.exception("Unhandled error %s on %s %s", ref, request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": f"Something went wrong on our side. Please try again. (ref {ref})"})
+
 
 app.add_middleware(
     CORSMiddleware,
