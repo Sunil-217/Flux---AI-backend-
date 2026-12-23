@@ -1481,7 +1481,13 @@ def install_hotkeys(agent: Agent, composer: Composer) -> object | None:
             else:
                 last["t"] = now
 
-    kl = keyboard.Listener(on_press=on_press)
+    def real_keys(msg, data):
+        # Low-level hook: flag 0x10 marks injected input (Friday's own typing), which must not pause Friday.
+        if not data.flags & 0x10 and data.vkCode != 0x1B:      # Esc is the stop key, handled above
+            agent.executor.input.user_typed()
+        return True
+
+    kl = keyboard.Listener(on_press=on_press, win32_event_filter=real_keys)
     kl.daemon = True
     kl.start()
     hk = keyboard.GlobalHotKeys({"<ctrl>+<alt>+<space>": lambda: QtCore.QMetaObject.invokeMethod(

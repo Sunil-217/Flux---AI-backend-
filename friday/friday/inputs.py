@@ -61,7 +61,7 @@ class InputError(Exception):
 
 
 class Interrupted(Exception):
-    """The user moved the mouse, pressed Stop, or sent a new instruction."""
+    """The user moved the mouse or typed, pressed Stop, or sent a new instruction."""
 
 
 def vk_for(name: str) -> int:
@@ -110,9 +110,22 @@ class InputDriver:
     GRAB_COUNT = 3
     GRAB_WINDOW = 0.6
 
+    # The keyboard counts as taking over too. `typed_at` is set by the hotkey listener for real key presses only
+    # (never the ones Friday sends); keys pressed before the current batch was armed do not count.
+    typed_at = 0.0
+    armed_at = 0.0
+
+    def user_typed(self) -> None:
+        self.typed_at = time.monotonic()
+
+    def arm(self) -> None:
+        self.armed_at = time.monotonic()
+
     def check(self) -> None:
         if self.cancel.is_set():
             raise Interrupted("stopped")
+        if self.typed_at > self.armed_at:
+            raise Interrupted("you used the keyboard")
         if self._expected is None:
             return
         x, y = self.position()
@@ -130,6 +143,7 @@ class InputDriver:
     def forgive(self) -> None:
         """Forget where we last put the cursor (after a pause, the user may have moved it)."""
         self._expected = None
+        self.arm()
 
     def position(self) -> tuple[int, int]:
         p = wt.POINT()

@@ -574,3 +574,27 @@ def test_url_opens_default_browser_when_no_browser_is_in_front(monkeypatch):
     ex = Executor(FakeInput(), capture_fn=make_frame)
     res = asyncio.run(ex.run_batch("url https://example.com", make_frame()))
     assert not res.failed and opened == ["https://example.com"], (res.text, opened)
+
+
+def test_header_tells_the_model_where_the_mouse_is():
+    from types import SimpleNamespace
+    from friday.agent import Agent
+    frame = SimpleNamespace(observation_id="o", width=1920, height=1080, left=0, top=0)
+    fake = SimpleNamespace(executor=SimpleNamespace(input=SimpleNamespace(position=lambda: (960, 270))))
+    assert Agent._pointer_line(fake, frame) == "Mouse pointer: 500,250\n"
+    fake.executor.input.position = lambda: (-10, 5)          # on another display
+    assert Agent._pointer_line(fake, frame) == ""
+
+
+def test_typing_pauses_a_batch_but_only_keys_pressed_during_it():
+    import time
+    from friday.inputs import InputDriver, Interrupted
+    d = InputDriver()
+    d.user_typed()
+    time.sleep(0.02)
+    d.arm()
+    d.check()                       # typed before the batch: ignored
+    time.sleep(0.02)
+    d.user_typed()
+    with pytest.raises(Interrupted, match="used the keyboard"):
+        d.check()

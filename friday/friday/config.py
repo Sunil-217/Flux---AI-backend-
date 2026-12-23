@@ -26,7 +26,7 @@ def log_dir() -> Path:
 
 @dataclass
 class Settings:
-    model: str = "gemini-4-live"
+    model: str = "gemini-3.8-live"
     settle: float = 1.0                 # max seconds to wait for the screen to settle
     silence_ms: int = 350               # silence that ends a spoken turn
     media_resolution: str = "MEDIUM"    # LOW | MEDIUM | HIGH (HIGH was ~40% slower with no accuracy gain in tests)

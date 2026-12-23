@@ -35,7 +35,7 @@ Rules:
 - Prefer visible controls. If the target is hidden, reveal it and inspect a fresh screenshot before clicking.
 - Use open or url only when appropriate. Check the frontmost app before keyboard input.
   Use url only with a full https:// or http:// address (it opens the default browser if none is in front). Never substitute a guessed address for a requested search.
-- If a result says PAUSED, the user grabbed the mouse and then let go: re-read the new screenshot and continue; never repeat steps already done.
+- If a result says PAUSED, the user grabbed the mouse or keyboard and then let go: re-read the new screenshot and continue; never repeat steps already done.
 - Send a batch of 2-8 commands whenever the next steps are predictable (click a field, type, press tab, click the
   next field, type...). Every round trip costs seconds, so prefer one longer batch over several single commands.
   Send a short batch of 1-8 commands you are confident about. The tool result lists every line
@@ -80,7 +80,9 @@ Rules:
 - Never answer a task with words only. Your first action for any task on the PC is a computer call.
 - Voice sessions: the user talks to you. Answer in one or two short sentences in their language (shown as a caption).
   When they ask you to do something on the PC, call computer right away. After done, the session stays open.
-- Each turn begins with a context header: time, held input, the commands that already ran, and the display.
+- When the user says "this", "that" or "here" (idhu, adhu, inga, yahan...) they mean what is at the Mouse pointer
+  position in the header. Zoom there if it is small.
+- Each turn begins with a context header: time, mouse pointer, held input, the commands that already ran, and the display.
 """
 
 TOOL_DESCRIPTION = ("Run Friday commands on the user's PC, one command per line. Returns the result of "
@@ -872,14 +874,14 @@ class Agent:
                 else:
                     self.on_phase("said", result.done_text)
                 return
-            if result.interrupted and "moved the mouse" in result.text:
+            if result.interrupted and ("moved the mouse" in result.text or "used the keyboard" in result.text):
                 self._takeovers += 1
                 if self.settings.auto_resume and self._takeovers <= self.MAX_TAKEOVERS:
                     # Skydive-style: user input always wins. Pause while they use the mouse, then pick the task
                     # up again from the current screen once they let go.
                     if self.log:
                         self.log.event("takeover", {"n": self._takeovers})
-                    self.on_phase("said", "Paused: you're using the mouse. I'll continue when you let go.")
+                    self.on_phase("said", "Paused: you're using the PC. I'll continue when you let go.")
                     self.on_paused(True)
                     let_go = await self._await_mouse_idle(gen)
                     self.on_paused(False)
@@ -890,7 +892,7 @@ class Agent:
                         self.frame = frame
                         note = self._take_steering() if self.steering else ""
                         body = (f"{self._header(frame)}\nResults:\n{result.text}\n"
-                                "PAUSED: the user moved the mouse, so the rest of that batch was skipped. They have let go of "
+                                "PAUSED: the user used the mouse or keyboard, so the rest of that batch was skipped. They have let go of "
                                 "it now and the screen may differ from before. Look at the new screenshot and continue the task "
                                 "from the current state; do not redo steps that already happened. If the user clearly did "
                                 "something else instead, call done and say what you see."
@@ -906,7 +908,7 @@ class Agent:
                 self.on_phase("said", "You took over. Tell me when to continue.")
                 self._task_done = True          # no nudging while the user is in control
                 await self._respond(session, call.id,
-                                    "The user took control by moving the mouse. Stop now. Do not call computer again "
+                                    "The user took control of the mouse or keyboard. Stop now. Do not call computer again "
                                     "and do not retry. Wait for the user's next message.", None)
                 return
             frame = await self._settle(result)
@@ -972,7 +974,8 @@ class Agent:
                 return True
             now = time.monotonic()
             pos = await asyncio.to_thread(inp.position)
-            if pos != last:
+            typed = getattr(inp, "typed_at", 0.0)
+            if pos != last or typed > still_since:
                 last, still_since = pos, now
             elif now - still_since >= self.TAKEOVER_IDLE_S:
                 return True
@@ -1064,9 +1067,19 @@ class Agent:
                 f"Time: {time.strftime('%H:%M:%S')}\n"
                 f"Frontmost app: {fg.exe if fg else 'unknown'}"
                 f"{' - ' + fg.title[:60] if fg and fg.title else ''}\n"
+                f"{self._pointer_line(frame)}"
                 f"Held input: {self.executor.input.describe_held()}\n"
                 f"Recent commands: {', '.join(self.recent) or 'none'}\n"
                 f"Display: {frame.width}x{frame.height} at {frame.left},{frame.top} (grid 0-1000)")
+
+    def _pointer_line(self, frame: screen.Frame) -> str:
+        """Where the mouse is, on the same grid as the screenshot (which may not show the cursor)."""
+        try:
+            px, py = self.executor.input.position()
+            x, y = (px - frame.left) * 1000 / frame.width, (py - frame.top) * 1000 / frame.height
+        except Exception:
+            return ""
+        return f"Mouse pointer: {x:.0f},{y:.0f}\n" if 0 <= x <= 1000 and 0 <= y <= 1000 else ""
 
     async def _settle(self, result) -> screen.Frame:
         """Wait for the screen to stop changing near the last action, bounded by settings.settle."""

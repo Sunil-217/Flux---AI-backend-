@@ -56,6 +56,7 @@ class Executor:
 
     def reset(self) -> None:
         self.input.cancel.clear()
+        getattr(self.input, "arm", lambda: None)()
         self._approved = False
 
     def interrupt(self) -> None:

@@ -41,7 +41,7 @@ Needs Windows 10 2004+ (screenshots hide the status pill) and Python 3.10+. No s
 | | |
 |---|---|
 | Stop | Esc twice anywhere, the **Stop** button on the pill, "Friday stop" (task only) or "Friday shutdown" (everything) |
-| Interrupt | Moving the mouse during an action aborts the batch |
+| Interrupt | Moving the mouse or typing during an action pauses Friday; it continues from a fresh screenshot once you let go |
 | Steer | Type more text while a task runs ("use the other window") |
 | Approval | Approve/Deny buttons on the pill (never takes focus) before: **Enter**, risky shortcuts (Alt+F4, Win+R, Ctrl+Shift+Del...), clicks on buttons labeled Send/Delete/Pay/Submit/Buy... (English, Tamil, Hindi, Chinese, Spanish, French, German), typing in a shell |
 | Password fields | Typing is refused for password fields and when Windows cannot verify the focused field |
@@ -80,7 +80,7 @@ build_exe.bat
 
 Tests use a scripted fake Live session and fake input, so they never touch your mouse. `--selftest` only reads
 (screen capture, UI Automation, key presence). The Live protocol follows the macOS client (screenshots as image
-turns, SILENT tool responses); the default model name `gemini-4-live` is copied from it, so use **Detect models**
+turns, SILENT tool responses); the default model is `gemini-3.8-live`, picked with `tools\model_bench.py`; use **Detect models**
 if your key doesn't have it.
 
 ## Windows reliability changes
