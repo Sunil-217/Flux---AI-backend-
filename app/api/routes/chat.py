@@ -6,8 +6,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core.guards import throttle
 from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
+from app.services.feature_service import get_effective_features
 from app.models import User, UserMemory
 from app.services.rag_service import (
     stream_question
@@ -66,7 +68,7 @@ class ChatRequest(BaseModel):
     active_docs: Optional[List[str]] = None
 
 
-@router.post("/chat")
+@router.post("/chat", dependencies=[throttle("chat", 30)])
 async def chat(
     request: ChatRequest,
     user: User = Depends(get_current_user),
@@ -74,6 +76,8 @@ async def chat(
 ):
     if not user_owns_chat(db, user, request.chat_id):
         raise HTTPException(status_code=404, detail="Chat not found")
+    if not get_effective_features(db).get("web_search", True):
+        request.web_search = False
 
     history = [
         {"role": m.role, "content": m.content}

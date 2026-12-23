@@ -5,9 +5,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app.core.security import get_current_user
+from app.core.guards import feature, throttle
+from app.core.security import get_current_user, user_owns_chat
+from app.db import get_db
 from app.models import User
 from app.services.chroma_service import get_or_create_collection
 from app.services.rag_service import _groq_or_nvidia, MODEL
@@ -114,8 +117,14 @@ def generate_quiz(content: str, count: int) -> list:
         return []
 
 
-@router.post("/quiz")
-async def quiz(req: QuizRequest, user: User = Depends(get_current_user)):
+@router.post("/quiz", dependencies=[throttle("quiz", 10), feature("quiz")])
+async def quiz(
+    req: QuizRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if req.chat_id and not user_owns_chat(db, user, req.chat_id):
+        raise HTTPException(status_code=404, detail="Chat not found")
     content = ""
     if req.chat_id:
         content = await run_in_threadpool(_sample_collection_text, req.chat_id)

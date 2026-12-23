@@ -90,3 +90,17 @@ def test_chats_are_per_user(auth_client, monkeypatch):
     assert c.get("/chats", headers=headers2).json() == {"data": []}
     # User 1's data is untouched
     assert c.get("/chats", headers=headers).json()["data"] == [{"id": "x"}]
+
+
+def test_patch_keeps_other_clients_chats(auth_client):
+    c, headers = auth_client
+    patch = lambda **body: c.patch("/chats", headers=headers, json=body)
+    patch(upsert=[{"id": "a", "title": "tab A"}])
+    patch(upsert=[{"id": "b", "title": "tab B"}])
+    patch(upsert=[{"id": "a", "title": "renamed"}])
+    assert c.get("/chats", headers=headers).json()["data"] == [
+        {"id": "b", "title": "tab B"},
+        {"id": "a", "title": "renamed"},
+    ]
+    patch(delete=["b"])
+    assert [s["id"] for s in c.get("/chats", headers=headers).json()["data"]] == ["a"]

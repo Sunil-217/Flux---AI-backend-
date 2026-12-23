@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.guards import feature
 from app.core.security import get_current_user
 from app.db import get_db
 from app.models import ApiKey, User
@@ -66,7 +67,7 @@ def _info(k: ApiKey) -> KeyInfo:
     )
 
 
-@router.post("/api-keys")
+@router.post("/api-keys", dependencies=[feature("api_keys")])
 def create_key(
     req: CreateKeyRequest,
     user: User = Depends(get_current_user),

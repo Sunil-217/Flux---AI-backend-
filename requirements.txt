@@ -28,4 +28,4 @@ markdown==3.7
 xhtml2pdf==0.2.16
 requests==2.32.3
 youtube-transcript-api==1.2.4
-edge-tts==7.2.8
+edge-tts==7.4.2

@@ -77,7 +77,7 @@ def require_api_key(
     owner = db.get(User, rec.user_id)
     if owner is None or getattr(owner, "api_blocked", False) or getattr(owner, "is_banned", False):
         raise HTTPException(403, "API access for this account has been blocked.")
-    _check_rate(rec.id, plan_service.rate_limit_for(db, rec.plan))
+    _check_rate(rec.user_id, plan_service.rate_limit_for(db, rec.plan))
     return rec
 
 

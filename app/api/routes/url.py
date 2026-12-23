@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
 from app.models import User
@@ -32,7 +33,7 @@ def _ingest(chat_id: str, safe_id: str, source: str, chunks: list):
     )
 
 
-@router.post("/upload-url")
+@router.post("/upload-url", dependencies=[throttle("ingest", 10), feature("url_ingest")])
 async def upload_url(
     req: UrlRequest,
     user: User = Depends(get_current_user),

@@ -58,7 +58,7 @@ def _user_out(user: User) -> dict:
 
 def _token_response(user: User) -> dict:
     return {
-        "access_token": create_access_token(user.id),
+        "access_token": create_access_token(user.id, user.password_hash),
         "token_type": "bearer",
         "user": _user_out(user),
     }
@@ -215,4 +215,7 @@ def change_password(
         auth_service.change_password(db, user, req.current_password, req.new_password)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    return {"message": "Password updated successfully."}
+    return {
+        "message": "Password updated successfully.",
+        "access_token": create_access_token(user.id, user.password_hash),
+    }

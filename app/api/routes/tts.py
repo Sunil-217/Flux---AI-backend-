@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user
 from app.models import User
 
@@ -28,7 +29,7 @@ class TtsRequest(BaseModel):
     voice: str = _DEFAULT_VOICE
 
 
-@router.post("/tts")
+@router.post("/tts", dependencies=[throttle("tts", 30), feature("read_aloud")])
 async def tts(req: TtsRequest, user: User = Depends(get_current_user)):
     text = (req.text or "").strip()[:_MAX_TTS_CHARS]
     if not text:

@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user
 from app.db import get_db
 from app.models import User, UserMemory
@@ -93,7 +94,7 @@ def _extract_facts(question: str, answer: str) -> list:
         return []
 
 
-@router.post("/memory/extract")
+@router.post("/memory/extract", dependencies=[throttle("memory", 30), feature("memory")])
 async def extract_memory(
     req: ExtractRequest,
     user: User = Depends(get_current_user),

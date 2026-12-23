@@ -32,15 +32,18 @@ def create_share(
     for m in (req.messages or [])[:200]:
         if not isinstance(m, dict):
             continue
-        item = {"role": m.get("role"), "content": (m.get("content") or "")[:20000]}
+        item = {"role": m.get("role"), "content": str(m.get("content") or "")[:20000]}
         if m.get("image"):
             item["image"] = m.get("image")
         clean.append(item)
+    payload = json.dumps(clean)
+    if len(payload) > 8_000_000:
+        raise HTTPException(status_code=413, detail="This chat is too large to share.")
     rec = SharedChat(
         id=sid,
         owner_id=user.id,
         title=(req.title or "Shared chat")[:200],
-        data=json.dumps(clean),
+        data=payload,
     )
     db.add(rec)
     db.commit()

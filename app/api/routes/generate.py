@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user
 from app.models import User
 from app.services.generate_service import (
@@ -41,7 +42,7 @@ class PdfRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=8000)
 
 
-@router.post("/generate/image")
+@router.post("/generate/image", dependencies=[throttle("media", 10), feature("image_gen")])
 async def gen_image(req: ImageRequest, user: User = Depends(get_current_user)):
     try:
         data_uri = await run_in_threadpool(
@@ -54,7 +55,7 @@ async def gen_image(req: ImageRequest, user: User = Depends(get_current_user)):
         raise HTTPException(status_code=502, detail="Image generation failed.")
 
 
-@router.post("/generate/video")
+@router.post("/generate/video", dependencies=[throttle("video", 3), feature("image_gen")])
 async def gen_video(req: VideoRequest, user: User = Depends(get_current_user)):
     # Backend proxies the Pollinations MP4 so the secret key never reaches
     # the browser — we send Bearer server-side and stream the bytes back.
@@ -69,7 +70,7 @@ async def gen_video(req: VideoRequest, user: User = Depends(get_current_user)):
     return Response(content=video_bytes, media_type=content_type)
 
 
-@router.post("/generate/pdf")
+@router.post("/generate/pdf", dependencies=[throttle("doc", 10), feature("pdf_gen")])
 async def gen_pdf(req: PdfRequest, user: User = Depends(get_current_user)):
     try:
         title, pdf_bytes = await run_in_threadpool(generate_document_pdf, req.prompt)
@@ -95,7 +96,7 @@ class DocRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=8000)
 
 
-@router.post("/generate/excel")
+@router.post("/generate/excel", dependencies=[throttle("doc", 10), feature("office_gen")])
 async def gen_excel(req: DocRequest, user: User = Depends(get_current_user)):
     try:
         title, xlsx_bytes = await run_in_threadpool(generate_document_excel, req.prompt)
@@ -111,7 +112,7 @@ async def gen_excel(req: DocRequest, user: User = Depends(get_current_user)):
     )
 
 
-@router.post("/generate/word")
+@router.post("/generate/word", dependencies=[throttle("doc", 10), feature("office_gen")])
 async def gen_word(req: DocRequest, user: User = Depends(get_current_user)):
     try:
         title, docx_bytes = await run_in_threadpool(generate_document_word, req.prompt)
@@ -127,7 +128,7 @@ async def gen_word(req: DocRequest, user: User = Depends(get_current_user)):
     )
 
 
-@router.post("/generate/ppt")
+@router.post("/generate/ppt", dependencies=[throttle("doc", 10), feature("office_gen")])
 async def gen_ppt(req: DocRequest, user: User = Depends(get_current_user)):
     try:
         title, pptx_bytes = await run_in_threadpool(generate_document_ppt, req.prompt)

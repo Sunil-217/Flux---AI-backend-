@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
 from app.models import User
@@ -123,7 +124,7 @@ def _fetch_transcript_text(video_id: str) -> str:
         raise ValueError(str(exc))
 
 
-@router.post("/upload-youtube")
+@router.post("/upload-youtube", dependencies=[throttle("ingest", 10), feature("url_ingest")])
 async def upload_youtube(
     req: YoutubeRequest,
     user: User = Depends(get_current_user),
@@ -279,7 +280,7 @@ def _fetch_repo_text(owner: str, repo: str):
     return "\n\n".join(blocks)[:_MAX_TOTAL_CHARS], fetched
 
 
-@router.post("/upload-github")
+@router.post("/upload-github", dependencies=[throttle("ingest", 10), feature("url_ingest")])
 async def upload_github(
     req: GithubRequest,
     user: User = Depends(get_current_user),
@@ -354,7 +355,7 @@ def _transcribe_audio(filename: str, content: bytes) -> str:
     return (getattr(resp, "text", None) or "").strip()
 
 
-@router.post("/upload-video")
+@router.post("/upload-video", dependencies=[throttle("ingest", 10), feature("media_upload")])
 async def upload_video(
     file: UploadFile = File(...),
     chat_id: str = Form(...),

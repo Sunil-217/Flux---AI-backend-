@@ -14,6 +14,7 @@ from fastapi import (
 
 from sqlalchemy.orm import Session
 
+from app.core.guards import feature, throttle
 from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
 from app.models import User
@@ -48,6 +49,8 @@ ALLOWED_EXTENSIONS = [
 
 # Cap upload size so a huge file can't exhaust server memory/disk.
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
+# A small compressed file can expand hugely; cap what gets chunked and embedded.
+MAX_EXTRACTED_CHARS = 2_000_000
 
 
 def _safe_filename(name: str) -> str:
@@ -56,7 +59,8 @@ def _safe_filename(name: str) -> str:
     base = os.path.basename(name or "")
     base = base.replace("\\", "_")  # guard Windows-style separators too
     base = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
-    return base or "upload.pdf"
+    stem, ext = os.path.splitext(base)
+    return (stem[:100] + ext[:16]) or "upload.pdf"
 
 
 def _content_hash(chunks: list) -> str:
@@ -146,7 +150,7 @@ async def _read_capped(file: UploadFile) -> bytes:
     return bytes(buf)
 
 
-@router.post("/upload")
+@router.post("/upload", dependencies=[throttle("upload", 60), feature("file_upload")])
 async def upload_file(
     file: UploadFile = File(...),
     chat_id: str = Form(...),
@@ -196,6 +200,9 @@ async def upload_file(
             status_code=422,
             detail="No readable text found in the file (scanned/image-only PDFs aren't supported).",
         )
+
+    if len(extracted_text) > MAX_EXTRACTED_CHARS:
+        raise HTTPException(status_code=413, detail="This document has too much text. Split it into smaller files.")
 
     # Chunk text
     chunks = chunk_text(extracted_text)

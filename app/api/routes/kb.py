@@ -21,14 +21,16 @@ Plans are display-only for now (no payment) — Free allows 1 doc.
 
 import base64
 import json
+import asyncio
 import os
+from collections import defaultdict
 import re
 import uuid
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Request, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -37,6 +39,8 @@ from app.services.email_service import send_announcement_email
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes.apikeys import hash_key
+from app.api.routes.public_api import _check_rate
+from app.core.rate_limit import limiter
 from app.core.security import get_current_user
 from app.db import get_db
 from app.models import ApiKey, KnowledgeDocument, User, WidgetMessage, WidgetLead
@@ -75,7 +79,9 @@ def _safe_filename(name: str) -> str:
     base = os.path.basename(name or "")
     base = base.replace("\\", "_")
     base = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
-    return base or "upload.pdf"
+    safe = base or "upload.pdf"
+    stem, ext = os.path.splitext(safe)
+    return stem[:100] + ext[:16]
 
 
 async def _read_capped(file: UploadFile) -> bytes:
@@ -516,7 +522,16 @@ def get_kb(
     }
 
 
-@router.post("/api-keys/{key_id}/documents")
+_upload_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
+async def _one_upload_per_key(key_id: int):
+    """Without this, parallel uploads all pass the plan's document-limit check."""
+    async with _upload_locks[key_id]:
+        yield
+
+
+@router.post("/api-keys/{key_id}/documents", dependencies=[Depends(_one_upload_per_key)])
 async def upload_kb_document(
     key_id: int,
     file: UploadFile = File(...),
@@ -562,6 +577,8 @@ async def upload_kb_document(
     if not extracted.strip():
         raise HTTPException(status_code=422, detail="No readable text found in the file.")
 
+    if len(extracted) > 2_000_000:
+        raise HTTPException(status_code=413, detail="This document has too much text. Split it into smaller files.")
     chunks = chunk_text(extracted)
 
     try:
@@ -632,10 +649,15 @@ def _resolve_app(
     return rec
 
 
+class WidgetTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=16_000)
+
+
 class RagChatRequest(BaseModel):
-    question: str
-    history: list = []
-    session_id: Optional[str] = None
+    question: str = Field(max_length=4000)
+    history: list[WidgetTurn] = Field(default=[], max_length=50)
+    session_id: Optional[str] = Field(default=None, max_length=64)
 
 
 def _log_widget_turn(db: Session, key_id: int, session_id: str, question: str, answer: str, answered: bool) -> Optional[int]:
@@ -668,7 +690,12 @@ def rag_chat(
     if not question:
         raise HTTPException(status_code=400, detail="question is required.")
 
-    result = ask_kb_question(_collection_name(app_key.id), question, req.history or [])
+    # The token is public, so the plan's per-minute limit applies here too
+    # (its own window, so widget traffic and ck_ API traffic don't mix).
+    if limiter.enabled:
+        _check_rate(-app_key.id, plan_service.rate_limit_for(db, app_key.plan))
+
+    result = ask_kb_question(_collection_name(app_key.id), question, [t.model_dump() for t in req.history])
     answer = result.get("answer", "")
     sources = result.get("sources", [])
 
@@ -715,7 +742,9 @@ class WidgetLeadRequest(BaseModel):
 
 
 @router.post("/v1/rag/lead")
+@limiter.limit("5/minute")
 def submit_widget_lead(
+    request: Request,
     req: WidgetLeadRequest,
     background: BackgroundTasks,
     app_key: ApiKey = Depends(_resolve_app),
@@ -729,7 +758,7 @@ def submit_widget_lead(
     if not (email or name):
         raise HTTPException(status_code=400, detail="A name or email is required.")
     db.add(WidgetLead(api_key_id=app_key.id, name=name or None, email=email or None,
-                      message=message or None, session_id=(req.session_id or None)))
+                      message=message or None, session_id=((req.session_id or "")[:64] or None)))
     db.commit()
     owner = db.get(User, app_key.user_id)
     if owner and owner.email:

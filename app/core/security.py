@@ -1,5 +1,6 @@
 """Password hashing (bcrypt) + JWT tokens + the current-user dependency."""
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import JWT_SECRET, JWT_EXPIRE_MINUTES
 from app.db import get_db
 from app.models import User, UserChats
+from app.services.chroma_service import sanitize_chat_id
 
 _ALGORITHM = "HS256"
 _bearer = HTTPBearer(auto_error=False)
@@ -30,8 +32,13 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user_id: int) -> str:
+def _password_version(password_hash: str) -> str:
+    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:16]
+
+
+def create_access_token(user_id: int, password_hash: str) -> str:
     payload = {
+        "pv": _password_version(password_hash),
         "sub": str(user_id),
         "exp": datetime.now(timezone.utc) + timedelta(minutes=JWT_EXPIRE_MINUTES),
     }
@@ -57,6 +64,9 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User not found")
+    # Tokens issued before "pv" existed carry none and stay valid until expiry.
+    if "pv" in payload and payload["pv"] != _password_version(user.password_hash):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired. Please sign in again.")
     if getattr(user, "is_banned", False):
         # A banned account keeps its row (for audit) but cannot use the API.
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account has been suspended.")
@@ -79,6 +89,10 @@ def user_owns_chat(db: Session, user: User, chat_id: str) -> bool:
     client-generated UUIDs (server doesn't index them), so on any per-chat
     action we have to consult the blob to confirm ownership.
     """
+    # "kb_<n>" names an API key's knowledge base (folder + vector collection).
+    # Chat ids are client-chosen, so such a "chat" must never count as owned.
+    if sanitize_chat_id(chat_id).lower().startswith("kb_"):
+        return False
     rec = db.get(UserChats, user.id)
     if rec is None:
         return False

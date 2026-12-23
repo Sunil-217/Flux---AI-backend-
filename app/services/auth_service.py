@@ -8,7 +8,9 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from app.core.config import OTP_TTL_MINUTES, ADMIN_EMAILS
+from app.core.config import (
+    OTP_TTL_MINUTES, ADMIN_EMAILS, IS_PRODUCTION, SMTP_HOST, SMTP_USER, SMTP_PASS,
+)
 from app.core.security import hash_password, verify_password
 from app.models import User, OtpCode, Invite
 
@@ -77,6 +79,10 @@ def signup(db: Session, name: str, email: str, password: str, phone: str):
     # A designated admin email becomes admin (and verified) the moment it signs
     # up — no restart, no bootstrap pass, no email round-trip needed.
     is_admin_email = email.lower() in ADMIN_EMAILS
+    # Skipping the OTP is a local-development shortcut only. Wherever email can
+    # be sent, an admin address must be proved like any other: otherwise whoever
+    # signs up with it first becomes the platform admin.
+    skip_otp = is_admin_email and not IS_PRODUCTION and not (SMTP_HOST and SMTP_USER and SMTP_PASS)
 
     if existing:
         # Unverified account re-registering — refresh details.
@@ -85,7 +91,7 @@ def signup(db: Session, name: str, email: str, password: str, phone: str):
         existing.password_hash = hash_password(password)
         if is_admin_email:
             existing.is_admin = True
-            existing.is_verified = True
+            existing.is_verified = skip_otp
         user = existing
     else:
         user = User(
@@ -93,15 +99,15 @@ def signup(db: Session, name: str, email: str, password: str, phone: str):
             email=email,
             phone=phone,
             password_hash=hash_password(password),
-            is_verified=is_admin_email,  # admins are verified on creation
+            is_verified=skip_otp,
             is_admin=is_admin_email,
         )
         db.add(user)
     db.commit()
     db.refresh(user)
 
-    if is_admin_email:
-        return user, True, None  # skip OTP entirely for the admin
+    if skip_otp:
+        return user, True, None
     code = issue_otp(db, email)
     return user, False, code
 

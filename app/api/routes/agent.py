@@ -23,9 +23,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.guards import throttle
 from app.core.config import AGENT_ORCHESTRATION_ENABLED
 from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
+from app.services.feature_service import get_effective_features
 from app.models import User
 
 router = APIRouter(tags=["agent"])
@@ -39,7 +41,7 @@ class HistoryMessage(BaseModel):
 class AgentTaskRequest(BaseModel):
     chat_id: str
     # Same field name as ChatRequest so a client can post the same body here.
-    question: str = Field(..., min_length=1, max_length=8000)
+    question: str = Field(..., min_length=1, max_length=200_000)
     history: Optional[List[HistoryMessage]] = []
     # Accepted so a client can post the /chat body verbatim. A vision turn is
     # not an agent task and is delegated below — without this field Pydantic
@@ -57,7 +59,7 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
-@router.post("/agent/task")
+@router.post("/agent/task", dependencies=[throttle("chat", 30)])
 async def agent_task(
     request: AgentTaskRequest,
     user: User = Depends(get_current_user),
@@ -65,6 +67,8 @@ async def agent_task(
 ):
     if not user_owns_chat(db, user, request.chat_id):
         raise HTTPException(status_code=404, detail="Chat not found")
+    if not get_effective_features(db).get("web_search", True):
+        request.web_search = False
 
     history = [{"role": m.role, "content": m.content} for m in (request.history or [])]
     web_enabled = request.web_search if request.web_search is not None else True

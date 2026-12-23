@@ -66,7 +66,7 @@ def accept_invite(request: Request, req: AcceptInviteRequest, db: Session = Depe
         },
     )
     return {
-        "access_token": create_access_token(user.id),
+        "access_token": create_access_token(user.id, user.password_hash),
         "token_type": "bearer",
         "user": {
             "id": user.id,

@@ -53,12 +53,20 @@ def _is_safe_url(url: str) -> bool:
             return False
         for info in socket.getaddrinfo(parsed.hostname, None):
             ip = ipaddress.ip_address(info[4][0])
-            if (ip.is_private or ip.is_loopback or ip.is_link_local
-                    or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+            if not ip.is_global or ip.is_multicast or ip.is_reserved:
                 return False
         return True
     except Exception:
         return False
+
+
+class _SafeRedirect(urllib.request.HTTPRedirectHandler):
+    """Re-check every hop: a public page may redirect to an internal address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _is_safe_url(newurl):
+            raise ValueError("That URL redirects to an address that isn't allowed.")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def fetch_url_text(url: str):
@@ -82,7 +90,7 @@ def fetch_url_text(url: str):
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.build_opener(_SafeRedirect).open(req, timeout=20) as resp:
         raw = resp.read(MAX_BYTES)
     html = raw.decode("utf-8", errors="replace")
 

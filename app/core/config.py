@@ -100,14 +100,14 @@ MODEL_OUTPUT_CAPS = _parse_output_caps(os.getenv("MODEL_OUTPUT_CAPS", "")) or {
 # large-model quality without large-model latency. NVIDIA_MODEL overrides it.
 # `meta/llama-3.3-70b-instruct` is deliberately NOT a default — it was retired
 # by NVIDIA (410, end of life 2026-08-26) and is absent from the live catalog.
-NVIDIA_MODEL      = os.getenv("NVIDIA_MODEL")      or "nvidia/nemotron-3-super-120b-a12b"
+NVIDIA_MODEL      = os.getenv("NVIDIA_MODEL")      or "nvidia/nemotron-3.5-super-vl-120b-a12b"
 NVIDIA_PLAN_MODEL = os.getenv("NVIDIA_PLAN_MODEL") or NVIDIA_MODEL
 NVIDIA_CODE_MODEL = os.getenv("NVIDIA_CODE_MODEL") or NVIDIA_MODEL
 # Vision needs a model that can actually SEE. The vision chain used to fall back
 # to NVIDIA carrying the GROQ model id, which NVIDIA answers 404 for — a
 # guaranteed failure dressed up as a fallback. This id is in NVIDIA's live
 # catalog and is multimodal.
-NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL") or "meta/llama-3.2-11b-vision-instruct"
+NVIDIA_VISION_MODEL = os.getenv("NVIDIA_VISION_MODEL") or NVIDIA_MODEL
 
 # ── Provider routing per role ─────────────────────────────────────────────────
 # "groq" | "nvidia" | "auto". "auto" prefers NVIDIA when NVIDIA_API_KEY is set

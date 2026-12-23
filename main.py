@@ -84,7 +84,7 @@ def _ensure_schema():
                 # Postgres uses TRUE/FALSE rather than 0/1 for boolean defaults.
                 stmt = ddl
                 if not engine.url.drivername.startswith("sqlite") and "BOOLEAN" in ddl:
-                    stmt = ddl.replace("DEFAULT 0", "DEFAULT FALSE")
+                    stmt = ddl.replace("DEFAULT 0", "DEFAULT FALSE").replace("DEFAULT 1", "DEFAULT TRUE")
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {stmt}"))
             conn.commit()
     except Exception:
