@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -188,6 +189,9 @@ class WakeListener:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
+        if sys.platform != "win32":
+            self.on_error("The wake word needs Windows. Use the Voice button or Ctrl+Alt+Space.")
+            return
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()

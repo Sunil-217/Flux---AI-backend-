@@ -91,12 +91,12 @@ def capture(monitor_index: int = 1) -> Frame:
     except CaptureError:
         raise
     except Exception as exc:
-        raise CaptureError("Screen capture failed. Unlock Windows and check the selected display.") from exc
+        raise CaptureError("Screen capture failed. Unlock the computer and check the selected display (macOS: allow Screen Recording).") from exc
     img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     w, h = img.size
     if w > MAX_WIDTH:
         img = img.resize((MAX_WIDTH, max(1, round(h * MAX_WIDTH / w))), Image.BILINEAR, reducing_gap=2.0)
-    return Frame(img, mon["left"], mon["top"], w, h, topology=topology)
+    return Frame(img, mon["left"], mon["top"], mon["width"], mon["height"], topology=topology)
 
 
 def capture_region(frame: Frame, grid: tuple[float, float, float, float], max_side: int = 1100) -> bytes | None:

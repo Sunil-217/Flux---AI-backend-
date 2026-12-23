@@ -1,4 +1,4 @@
-# Friday for Windows
+# Friday (Windows, macOS, Linux)
 
 A voice-first AI agent that sees your PC screen and drives it for you: it looks at a screenshot,
 moves the mouse, clicks and types like a person, and shows what it is doing in a small status pill.
@@ -17,6 +17,25 @@ run.bat
 First run creates `.venv` and installs `requirements.txt`. Then **Friday > Settings**: paste your key
 (stored in Windows Credential Manager), click **Detect models** and pick a Live model.
 Type a task ("open Notepad and type hello") or press **Voice** and talk.
+
+## macOS and Linux
+
+```sh
+sh run.sh
+```
+
+New and **not yet tried on a real Mac or Linux machine**: the tests use fake input. The screen loop, Gemini session,
+UI and approvals are the same code as on Windows.
+
+| | macOS | Linux |
+|---|---|---|
+| Needs | Allow Screen Recording, Accessibility and Microphone for the program that runs it | an X11 session (not Wayland) and `xdotool` |
+| "Friday" wake word | no (use Voice or Ctrl+Alt+Space) | no |
+| Password fields and risky buttons | read through Accessibility | not readable: typing asks for approval; turn on **Ask before clicking controls Friday can't identify** |
+| Typing pauses Friday | no, mouse only | no, mouse only |
+| Friday's panel in screenshots | visible (clicks on it are refused) | visible |
+
+Phones and tablets cannot run this program. The web app's Friday mode (voice, answers, opening apps) works there.
 
 ## Say "Friday"
 

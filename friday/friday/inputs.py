@@ -4,12 +4,13 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import math
+import sys
 import threading
 import time
 
 # Our own handle. ctypes.windll is shared by the whole process, and pynput and uiautomation set their argument types on it:
 # once Friday's hotkeys were on, every typed character failed with "argument 1: TypeError: wrong type".
-user32 = ctypes.WinDLL("user32")
+user32 = ctypes.WinDLL("user32") if sys.platform == "win32" else None
 ULONG_PTR = ctypes.c_size_t
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
@@ -42,7 +43,8 @@ class INPUT(ctypes.Structure):
     _fields_ = [("type", wt.DWORD), ("u", _U)]
 
 
-user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+if user32:
+    user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
 
 VK = {"ctrl": 0x11, "control": 0x11, "cmd": 0x11, "command": 0x11, "shift": 0x10, "alt": 0x12, "option": 0x12,
       "win": 0x5B, "windows": 0x5B, "super": 0x5B, "meta": 0x5B,
@@ -138,7 +140,7 @@ class InputDriver:
             exp, self._expected = self._expected, None
             self._blips = []
             raise Interrupted(f"you moved the mouse (expected {exp}, now {(x, y)})")
-        user32.SetCursorPos(*self._expected)          # a blip: put the cursor back and carry on
+        self._warp(*self._expected)                   # a blip: put the cursor back and carry on
 
     def forgive(self) -> None:
         """Forget where we last put the cursor (after a pause, the user may have moved it)."""
@@ -150,8 +152,11 @@ class InputDriver:
         user32.GetCursorPos(ctypes.byref(p))
         return p.x, p.y
 
-    def _set(self, x: int, y: int) -> None:
+    def _warp(self, x: int, y: int) -> None:
         user32.SetCursorPos(int(x), int(y))
+
+    def _set(self, x: int, y: int) -> None:
+        self._warp(int(x), int(y))
         self._expected = (int(x), int(y))
 
     def _sleep(self, seconds: float) -> None:
@@ -287,3 +292,7 @@ class InputDriver:
     def describe_held(self) -> str:
         names = [n for n, v in VK.items() if v in self.held_keys and n in ("ctrl", "shift", "alt", "win")]
         return ", ".join(sorted(set(names)) + sorted(self.held_buttons)) or "nothing"
+
+
+if sys.platform != "win32":
+    from .posix_input import PosixInputDriver as InputDriver  # noqa: E402,F811

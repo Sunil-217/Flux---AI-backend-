@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import sys
 import threading
 import time
 from collections import deque
@@ -84,6 +85,18 @@ Rules:
   position in the header. Zoom there if it is small.
 - Each turn begins with a context header: time, mouse pointer, held input, the commands that already ran, and the display.
 """
+
+def _for_this_os(prompt: str) -> str:
+    if sys.platform == "win32":
+        return prompt
+    mac = sys.platform == "darwin"
+    keys = ("This is macOS: use cmd (not ctrl) for shortcuts, cmd+space opens Spotlight, cmd+tab switches apps."
+            if mac else "This is Linux: use ctrl for shortcuts, the super key opens the app menu, alt+tab switches windows.")
+    return (prompt.replace("Windows PC", "Mac" if mac else "Linux PC")
+            .replace("This is Windows: use ctrl (not cmd) for shortcuts, the win key opens Start, alt+tab switches windows.", keys))
+
+
+SYSTEM_PROMPT = _for_this_os(SYSTEM_PROMPT)
 
 TOOL_DESCRIPTION = ("Run Friday commands on the user's PC, one command per line. Returns the result of "
                     "every line; a fresh screenshot arrives right before the result.")

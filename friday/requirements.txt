@@ -5,5 +5,8 @@ pynput>=1.7
 PySide6-Essentials>=6.6
 sounddevice>=0.4
 keyring>=24.0
-uiautomation>=2.0
+uiautomation>=2.0; sys_platform == "win32"
+pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices>=10.0; sys_platform == "darwin"
 websockets>=13

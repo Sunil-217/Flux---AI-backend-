@@ -89,3 +89,7 @@ def ensure(start_with_windows: bool) -> None:
         set_login_start(True, cmd)
     else:
         set_login_start(False)
+
+
+if sys.platform != "win32":
+    from .posix_autostart import ensure, login_start_enabled, set_login_start  # noqa: E402,F811

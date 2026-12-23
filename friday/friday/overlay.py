@@ -3,6 +3,7 @@ leaves a fading trail, ripples on clicks and carries a small "Friday" tag."""
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 import time
 
@@ -36,7 +37,7 @@ def screen_at(px: int, py: int) -> ScreenMapping | None:
         return None
     for scr in QtGui.QGuiApplication.screens():
         if scr.name().casefold() == monitor.name.casefold():
-            dpr = scr.devicePixelRatio()
+            dpr = scr.devicePixelRatio() if sys.platform == "win32" else 1.0   # elsewhere both use the same units
             if math.isfinite(dpr) and dpr > 0:
                 return ScreenMapping(scr, monitor, dpr)
     # A removed monitor or a Windows/Qt topology update can temporarily disagree.

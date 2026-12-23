@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -213,7 +214,7 @@ class Executor:
                 await self._thread(self._open_url_default, c.text.strip())
                 return
             self.on_status("Opening address")
-            await self._thread(inp.press, ["ctrl", "l"], 1)
+            await self._thread(inp.press, ["cmd" if sys.platform == "darwin" else "ctrl", "l"], 1)
             await asyncio.sleep(0.15)
             await self._thread(inp.type_text, c.text)
             await asyncio.sleep(0.1)

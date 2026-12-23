@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import sys
 from dataclasses import dataclass
 
 from . import winutil
@@ -46,6 +47,8 @@ def risky_shortcut(keys: list[str], foreground_exe: str = "", title: str = "") -
     names = {k.lower() for k in keys}
     if names & {"enter", "return"}:
         return not enter_is_safe(foreground_exe, title)
+    if sys.platform == "darwin" and "q" in names and names & {"cmd", "command"}:
+        return True
     if "f4" in names and "alt" in names:
         return True
     if names & {"win", "windows", "super", "meta"} and "r" in names:
@@ -156,3 +159,10 @@ def is_shell(exe: str) -> bool:
 
 def is_browser(exe: str) -> bool:
     return exe in winutil.BROWSERS
+
+
+if sys.platform != "win32":
+    from . import posix_a11y  # noqa: E402
+
+    _probe, _focused_password, _focused_value = posix_a11y.probe, posix_a11y.focused_password, posix_a11y.focused_value
+    ENTER_SAFE_EXES |= {"textedit", "calculator", "notes", "gedit", "gnome-text-editor", "gnome-calculator", "kwrite"}
