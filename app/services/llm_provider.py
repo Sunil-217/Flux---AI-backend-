@@ -35,6 +35,7 @@ which can echo back the request or the key.
 
 from __future__ import annotations
 
+import contextvars
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,6 +49,8 @@ from app.core.config import (
     CODE_PROVIDER,
     CRITIC_MODEL,
     FALLBACK_CHAT_MODEL,
+    GEMINI_API_KEY,
+    GEMINI_MODEL,
     MODEL_OUTPUT_CAPS,
     GROQ_API_KEY,
     MODEL,
@@ -67,9 +70,35 @@ from app.core.config import (
 
 GROQ = "groq"
 NVIDIA = "nvidia"
+GEMINI = "gemini"
 
 _GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 _NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+
+# What a user may pick: id -> (label, hint, provider, model). "auto" is not listed: it is the role's own chain.
+_CHOICES: dict[str, tuple[str, str, str, str]] = {
+    "gpt-oss-120b": ("GPT-OSS 120B", "Smartest", GROQ, "openai/gpt-oss-120b"),
+    "qwen": ("Qwen 3.8 27B", "Fastest", GROQ, "qwen/qwen3.8-27b"),
+    "gpt-oss-20b": ("GPT-OSS 20B", "Light", GROQ, "openai/gpt-oss-20b"),
+    "gemini": ("Gemini Flash", "Google", GEMINI, GEMINI_MODEL),
+}
+# The roles a user's pick applies to; routing, vision and the critic keep their own models.
+_PICKABLE_ROLES = {"chat", "code", "plan", "orchestrate"}
+_preferred: contextvars.ContextVar[str] = contextvars.ContextVar("preferred_model", default="")
+
+
+def set_preferred(choice: str) -> None:
+    """Remember this request's model pick. Unknown ids mean "auto"."""
+    _preferred.set(choice if choice in _CHOICES else "")
+
+
+def available_choices() -> list[dict]:
+    return [
+        {"id": key, "label": label, "hint": hint}
+        for key, (label, hint, provider, _model) in _CHOICES.items()
+        if _providers[provider].client is not None
+    ]
 
 
 # ── Error classification ─────────────────────────────────────────────────────
@@ -202,6 +231,11 @@ _providers: dict[str, _Provider] = {
                max_retries=_SDK_RETRIES)
         if NVIDIA_API_KEY else None,
     ),
+    GEMINI: _Provider(
+        GEMINI,
+        OpenAI(base_url=_GEMINI_BASE_URL, api_key=GEMINI_API_KEY, timeout=60.0, max_retries=_SDK_RETRIES)
+        if GEMINI_API_KEY else None,
+    ),
 }
 
 
@@ -320,6 +354,20 @@ def plan_attempts(role: str, model_override: Optional[str] = None) -> list[Attem
                 if not any(a.provider == extra.provider and a.model == extra.model
                            for a in attempts):
                     attempts.append(extra)
+
+        if role in _PICKABLE_ROLES:
+            # Gemini, when configured, is one more way through once the others are rate-limited.
+            gemini = _providers[GEMINI]
+            if gemini.available and GEMINI_MODEL not in gemini.dead_models:
+                attempts.append(Attempt(GEMINI, GEMINI_MODEL, max_tokens=MODEL_OUTPUT_CAPS.get(GEMINI_MODEL)))
+            # The user's pick goes first; the rest of the chain stays behind it as the fallback.
+            choice = _CHOICES.get(_preferred.get())
+            if choice:
+                provider, model = choice[2], choice[3]
+                p = _providers[provider]
+                if p.available and model not in p.dead_models:
+                    attempts = [a for a in attempts if (a.provider, a.model) != (provider, model)]
+                    attempts.insert(0, Attempt(provider, model, max_tokens=MODEL_OUTPUT_CAPS.get(model)))
     return attempts
 
 

@@ -856,18 +856,14 @@ def _code_complete(messages: list, temperature: float, max_tokens: int) -> str:
     """Run a code task on the code model, falling back to the other chat models
     on timeout / unavailability. Uses a longer per-call timeout since code tasks
     produce long outputs. Returns '' if every model fails."""
-    c = _groq_or_nvidia()
-    models = []
-    for m in (CODE_MODEL, MODEL, FALLBACK_CHAT_MODEL):
-        if m not in models:
-            models.append(m)
-    for m in models:
+    for attempt in plan_attempts("code"):
         try:
-            resp = c.with_options(timeout=120.0).chat.completions.create(
-                model=m,
+            client_ = llm_provider._providers[attempt.provider].client
+            resp = client_.with_options(timeout=120.0).chat.completions.create(
+                model=attempt.model,
                 messages=messages,
                 temperature=temperature,
-                max_tokens=max_tokens,
+                max_tokens=attempt.budget(max_tokens),
             )
             out = (resp.choices[0].message.content or "").strip()
             if out:

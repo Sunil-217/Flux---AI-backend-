@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import re
 import time
+import contextvars
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 
 from app.agents import memory, registry, store
@@ -176,7 +177,8 @@ def _execute_plan(state: TaskState):
             yield _status(wave[0].agent, state, steps=[s.id for s in wave],
                           detail=wave[0].task[:120])
 
-            futures = {pool.submit(_run_step, state, s): s for s in wave}
+            # copy_context: the user's model pick must reach the worker threads.
+            futures = {pool.submit(contextvars.copy_context().run, _run_step, state, s): s for s in wave}
             for future, sub in futures.items():
                 try:
                     _sid, output, sources, error, kind = future.result(timeout=AGENT_STEP_TIMEOUT)

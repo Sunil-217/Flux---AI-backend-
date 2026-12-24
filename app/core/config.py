@@ -10,6 +10,9 @@ APP_ENV = (os.getenv("APP_ENV") or "development").lower().strip()
 IS_PRODUCTION = APP_ENV == "production"
 
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+# Optional. A free key from aistudio.google.com adds Gemini to the model picker and as a last fallback.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
 GROQ_API_KEY   = os.getenv("GROQ_API_KEY")   # Chat / Router / Plan (faster inference)
 JINA_API_KEY   = os.getenv("JINA_API_KEY")   # Embeddings (RAG). See embedding_service.
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")

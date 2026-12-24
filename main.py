@@ -9,6 +9,7 @@ from slowapi.errors import RateLimitExceeded
 
 from app.core.config import CORS_ORIGINS, ADMIN_EMAILS, IS_PRODUCTION
 from app.core.rate_limit import limiter
+from app.services import llm_provider
 from app.db import Base, SessionLocal, engine
 from app import models  # noqa: F401  (register models on Base before create_all)
 
@@ -190,6 +191,12 @@ async def _ratelimit_handler(request: Request, exc: RateLimitExceeded):
 app.add_exception_handler(RateLimitExceeded, _ratelimit_handler)
 
 _log = logging.getLogger("flux")
+
+
+@app.middleware("http")
+async def _model_choice(request: Request, call_next):
+    llm_provider.set_preferred(request.headers.get("X-Model", ""))
+    return await call_next(request)
 
 
 # Added before CORSMiddleware so it sits INSIDE it: an unexpected crash still answers with CORS headers, and the
