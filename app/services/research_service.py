@@ -13,7 +13,8 @@ the route never 500s on upstream flakiness.
 import json
 import re
 
-from app.services.rag_service import _groq_or_nvidia, MODEL, ROUTER_MODEL
+from app.services import llm_provider
+from app.services.rag_service import _groq_or_nvidia, ROUTER_MODEL
 from app.services.web_search_service import (
     web_search as run_web_search,
     is_search_available,
@@ -111,9 +112,9 @@ def deep_research(question: str) -> dict:
             f"[{i + 1}] {s['title']}\nURL: {s['url']}\n{s['snippet'][:900]}"
             for i, s in enumerate(sources)
         )
-        resp = _groq_or_nvidia().chat.completions.create(
-            model=MODEL,
-            messages=[
+        report = llm_provider.complete(
+            "chat",
+            [
                 {"role": "system", "content": _REPORT_SYSTEM},
                 {
                     "role": "user",
@@ -125,7 +126,7 @@ def deep_research(question: str) -> dict:
             temperature=0.3,
             max_tokens=3000,
         )
-        report = (resp.choices[0].message.content or "").strip()
+        report = report.strip()
         if not report:
             return {"report": "", "sources": []}
 

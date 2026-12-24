@@ -5,7 +5,9 @@ internal/loopback/cloud-metadata addresses.
 """
 
 import socket
+import ssl
 import ipaddress
+import certifi
 from urllib.parse import urlparse
 import urllib.request
 from html.parser import HTMLParser
@@ -45,6 +47,12 @@ class _TextExtractor(HTMLParser):
             self.parts.append(t)
 
 
+_BROWSER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+
 def _is_safe_url(url: str) -> bool:
     """Reject non-http(s) and any host resolving to a private/loopback range."""
     try:
@@ -77,20 +85,22 @@ def fetch_url_text(url: str):
     if not _is_safe_url(url):
         raise ValueError("That URL isn't allowed (must be a public http/https address).")
 
+    host = urlparse(url).hostname or ""
+    # Wikimedia refuses a script posing as a browser, and accepts one that says what it is.
+    agent = "CloseAI-LinkReader/1.0" if host.endswith(("wikipedia.org", "wikimedia.org")) else _BROWSER_AGENT
     req = urllib.request.Request(
         url,
         headers={
-            # A realistic browser UA + Accept headers so sites that gate on the
+            # Browser UA + Accept headers so sites that gate on the
             # user-agent serve their normal (static) HTML instead of a stub.
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-            ),
+            "User-Agent": agent,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.build_opener(_SafeRedirect).open(req, timeout=20) as resp:
+    # certifi's CA bundle: the system store is incomplete on some machines.
+    https = urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=certifi.where()))
+    with urllib.request.build_opener(_SafeRedirect, https).open(req, timeout=20) as resp:
         raw = resp.read(MAX_BYTES)
     html = raw.decode("utf-8", errors="replace")
 

@@ -209,7 +209,7 @@ def _is_wanted_file(path: str, size) -> bool:
     lower = path.lower()
     if any(part in lower for part in _SKIP_PATH_PARTS):
         return False
-    if not lower.endswith(_CODE_EXTENSIONS):
+    if not (lower.endswith(_CODE_EXTENSIONS) or lower.rsplit("/", 1)[-1] == "readme"):
         return False
     if isinstance(size, int) and size > _MAX_FILE_BYTES:
         return False

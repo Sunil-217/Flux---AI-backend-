@@ -289,7 +289,8 @@ def public_widget_config(app: str = "", db: Session = Depends(get_db)):
         return {"config": {}}
     rec = db.query(ApiKey).filter(ApiKey.widget_token == app).first()
     if rec is None or rec.revoked:
-        return {"config": {}}
+        # Said explicitly, so the widget does not look ready and then fail on the first question.
+        return {"config": {}, "active": False}
     return {"config": _public_view(_read_widget_config(rec), rec)}
 
 

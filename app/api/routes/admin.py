@@ -53,6 +53,7 @@ from app.models import (
 from app.api.routes.kb import _collection_name as _kb_collection, _read_widget_config
 from app.models import Plan
 from app.services import plan_service
+from app.services.url_service import _is_safe_url
 from app.services.chroma_service import delete_kb_collection, delete_kb_document_chunks
 from app.services.email_service import send_announcement_bulk, send_announcement_email, send_invite_email
 from app.services.feature_service import get_effective_features, set_features
@@ -1456,6 +1457,8 @@ def create_webhook(
     url = (req.url or "").strip()
     if not (url.startswith("http://") or url.startswith("https://")):
         raise HTTPException(400, "Webhook URL must start with http:// or https://")
+    if not _is_safe_url(url):
+        raise HTTPException(400, "Webhook URL must be a public address.")
     events = _clean_events(req.events)
     if not events:
         raise HTTPException(400, "Select at least one event to subscribe to.")

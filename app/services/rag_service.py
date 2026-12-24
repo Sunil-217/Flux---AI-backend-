@@ -1330,20 +1330,10 @@ def _normal_chat(question: str, history: list = [], chat_id: str = None) -> dict
     messages.extend(history)
     messages.append({"role": "user", "content": question})
 
-    completion = _groq_or_nvidia().chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        temperature=0.4,
-        max_tokens=4096
-    )
+    completion = llm_provider.complete("chat", messages, temperature=0.4, max_tokens=4096)
 
     return {
-        "answer": (
-            completion
-            .choices[0]
-            .message
-            .content
-        ),
+        "answer": completion,
         "sources": []
     }
 
@@ -1365,16 +1355,9 @@ def _rag_chat(collection, question: str, history: list = [], chat_id: str = None
     messages.extend(history)
     messages.append({"role": "user", "content": question})
 
-    completion = _groq_or_nvidia().chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        temperature=0.3,
-        max_tokens=4096,
-    )
+    completion = llm_provider.complete("chat", messages, temperature=0.3, max_tokens=4096)
 
-    answer = completion.choices[0].message.content
-
-    return {"answer": answer, "sources": sources}
+    return {"answer": completion, "sources": sources}
 
 
 def ask_question(

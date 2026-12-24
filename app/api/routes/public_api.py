@@ -27,20 +27,14 @@ from starlette.concurrency import run_in_threadpool
 from app.api.routes.apikeys import hash_key
 from app.db import get_db
 from app.models import ApiKey, User
-from app.services.rag_service import (
-    MODEL,
-    CODE_MODEL,
-    client as nvidia_client,
-    _groq_or_nvidia,
-)
-from app.services import plan_service
+from app.services import llm_provider, plan_service
 
 router = APIRouter()
 
-# Model aliases exposed to developers → (upstream model id, which client).
+# Model aliases exposed to developers → the provider layer's role, which carries its own fallback chain.
 MODEL_ALIASES = {
-    "close-chat": (MODEL, "groq"),       # fast general chat
-    "close-code": (CODE_MODEL, "groq"),  # code generation / review
+    "close-chat": "chat",  # fast general chat
+    "close-code": "code",  # code generation / review
 }
 DEFAULT_ALIAS = "close-chat"
 
@@ -94,13 +88,15 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
 
 
-def _resolve(alias: str):
-    if alias in MODEL_ALIASES:
-        upstream, provider = MODEL_ALIASES[alias]
-    else:
-        # Unknown name → default chat model (lenient, like many gateways).
-        upstream, provider = MODEL_ALIASES[DEFAULT_ALIAS]
-    return upstream, (nvidia_client if provider == "nvidia" else _groq_or_nvidia())
+def _resolve(alias: str) -> str:
+    # Unknown name → default chat model (lenient, like many gateways).
+    return MODEL_ALIASES.get(alias, MODEL_ALIASES[DEFAULT_ALIAS])
+
+
+def _upstream_error(exc: Exception) -> HTTPException:
+    if getattr(exc, "kind", None) == llm_provider.ErrorKind.RATE_LIMIT:
+        return HTTPException(429, "The AI service is rate-limited right now. Please try again in a moment.")
+    return HTTPException(502, "Upstream model call failed. Try again.")
 
 
 def _bump_usage(db: Session, key_id: int, tokens: int) -> None:
@@ -129,23 +125,18 @@ async def chat_completions(
     key: ApiKey = Depends(require_api_key),
     db: Session = Depends(get_db),
 ):
-    upstream_model, upstream = _resolve(req.model)
+    role = _resolve(req.model)
     messages = [{"role": m.role, "content": m.content} for m in req.messages]
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created = int(time.time())
 
     if not req.stream:
         try:
-            resp = await run_in_threadpool(
-                lambda: upstream.chat.completions.create(
-                    model=upstream_model,
-                    messages=messages,
-                    temperature=req.temperature,
-                    max_tokens=req.max_tokens,
-                )
+            resp, _ = await run_in_threadpool(
+                llm_provider._run_chain, role, messages, req.temperature, req.max_tokens, False, None, None, {}
             )
-        except Exception:
-            raise HTTPException(502, "Upstream model call failed. Try again.")
+        except Exception as exc:
+            raise _upstream_error(exc)
         content = resp.choices[0].message.content or ""
         usage = getattr(resp, "usage", None)
         completion_tokens = getattr(usage, "completion_tokens", None) or max(1, len(content) // 4)
@@ -173,13 +164,7 @@ async def chat_completions(
     def event_stream():
         sent_chars = 0
         try:
-            stream = upstream.chat.completions.create(
-                model=upstream_model,
-                messages=messages,
-                temperature=req.temperature,
-                max_tokens=req.max_tokens,
-                stream=True,
-            )
+            stream, _ = llm_provider.stream(role, messages, req.temperature, req.max_tokens)
             for chunk in stream:
                 try:
                     delta = chunk.choices[0].delta.content or ""

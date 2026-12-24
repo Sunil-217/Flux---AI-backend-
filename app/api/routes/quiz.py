@@ -13,7 +13,7 @@ from app.core.security import get_current_user, user_owns_chat
 from app.db import get_db
 from app.models import User
 from app.services.chroma_service import get_or_create_collection
-from app.services.rag_service import _groq_or_nvidia, MODEL
+from app.services import llm_provider
 
 router = APIRouter()
 
@@ -88,9 +88,10 @@ def generate_quiz(content: str, count: int) -> list:
     if not content:
         return []
     try:
-        resp = _groq_or_nvidia().chat.completions.create(
-            model=MODEL,
-            messages=[
+        # Through the provider layer, so a rate-limited model falls back to the next one.
+        raw = llm_provider.complete(
+            "chat",
+            [
                 {"role": "system", "content": _QUIZ_SYSTEM},
                 {
                     "role": "user",
@@ -100,7 +101,7 @@ def generate_quiz(content: str, count: int) -> list:
             temperature=0.4,
             max_tokens=2500,
         )
-        raw = (resp.choices[0].message.content or "").strip()
+        raw = raw.strip()
         start, end = raw.find("["), raw.rfind("]")
         if start == -1 or end == -1:
             return []

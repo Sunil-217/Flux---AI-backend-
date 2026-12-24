@@ -18,6 +18,7 @@ import requests
 
 from app.db import SessionLocal
 from app.models import Webhook
+from app.services.url_service import _is_safe_url
 
 log = logging.getLogger("close_ai.webhooks")
 
@@ -66,7 +67,9 @@ def _deliver_one(hook_id: int, event: str, payload: dict, force: bool = False) -
         }
         status = "error"
         try:
-            resp = requests.post(hook.url, data=body, headers=headers, timeout=8)
+            if not _is_safe_url(hook.url):
+                raise ValueError("address is not public")
+            resp = requests.post(hook.url, data=body, headers=headers, timeout=8, allow_redirects=False)
             status = str(resp.status_code)
         except Exception as exc:  # noqa: BLE001 — record the failure, never raise
             status = f"error: {type(exc).__name__}"
