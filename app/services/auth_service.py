@@ -9,7 +9,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.core.config import (
-    OTP_TTL_MINUTES, ADMIN_EMAILS, IS_PRODUCTION, SMTP_HOST, SMTP_USER, SMTP_PASS,
+    OTP_TTL_MINUTES, ADMIN_EMAILS, IS_PRODUCTION, SMTP_HOST, SMTP_USER, SMTP_PASS, BREVO_API_KEY,
 )
 from app.core.security import hash_password, verify_password
 from app.models import User, OtpCode, Invite
@@ -82,7 +82,7 @@ def signup(db: Session, name: str, email: str, password: str, phone: str):
     # Skipping the OTP is a local-development shortcut only. Wherever email can
     # be sent, an admin address must be proved like any other: otherwise whoever
     # signs up with it first becomes the platform admin.
-    skip_otp = is_admin_email and not IS_PRODUCTION and not (SMTP_HOST and SMTP_USER and SMTP_PASS)
+    skip_otp = is_admin_email and not IS_PRODUCTION and not (BREVO_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASS))
 
     if existing:
         # Unverified account re-registering — refresh details.

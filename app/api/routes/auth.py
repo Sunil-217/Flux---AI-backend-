@@ -13,6 +13,14 @@ from app.services.webhook_service import dispatch_event
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+def _email_code_or_503(email: str, code: str) -> None:
+    """Send while the request is open, so a mail failure is reported instead of claiming the code was sent."""
+    try:
+        send_otp_email(email, code)
+    except ValueError as exc:
+        raise HTTPException(503, str(exc))
+
+
 # ── Request bodies ──
 class SignupRequest(BaseModel):
     name: str
@@ -69,7 +77,6 @@ def _token_response(user: User) -> dict:
 def signup(
     request: Request,
     req: SignupRequest,
-    background: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     if len(req.password) < 8:
@@ -95,9 +102,8 @@ def signup(
     if auto_verified:
         # Designated admin — verified on creation, log in immediately (no OTP).
         return {"auto_login": True, **_token_response(user)}
-    # Email the code in the background so SMTP latency never blocks/502s signup.
     if code:
-        background.add_task(send_otp_email, req.email.lower(), code)
+        _email_code_or_503(req.email.lower(), code)
     return {"message": "Verification code sent to your email.", "email": req.email.lower()}
 
 
@@ -116,14 +122,13 @@ def verify_otp(request: Request, req: VerifyRequest, db: Session = Depends(get_d
 def resend_otp(
     request: Request,
     req: ResendRequest,
-    background: BackgroundTasks,
     db: Session = Depends(get_db),
 ):
     try:
         code = auth_service.resend_otp(db, req.email.lower())
     except ValueError as exc:
         raise HTTPException(400, str(exc))
-    background.add_task(send_otp_email, req.email.lower(), code)
+    _email_code_or_503(req.email.lower(), code)
     return {"message": "A new verification code was sent to your email."}
 
 

@@ -7,9 +7,12 @@ up. If SMTP isn't configured at all, the code is logged to the server console
 in dev so the flow still works.
 """
 
+import json
 import logging
 import smtplib
+import urllib.request
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 from app.core.config import (
     FRONTEND_URL,
@@ -19,19 +22,43 @@ from app.core.config import (
     SMTP_USER,
     SMTP_PASS,
     SMTP_FROM,
+    BREVO_API_KEY,
 )
 
 log = logging.getLogger("close_ai.email")
 
 
 def _smtp_configured() -> bool:
-    return bool(SMTP_HOST and SMTP_USER and SMTP_PASS)
+    return bool(BREVO_API_KEY or (SMTP_HOST and SMTP_USER and SMTP_PASS))
+
+
+def _send_via_api(msg: EmailMessage) -> None:
+    """Brevo's HTTPS API. Used when BREVO_API_KEY is set, because free hosts block the SMTP ports."""
+    name, address = parseaddr(str(msg["From"]))
+    payload = {
+        "sender": {"email": address, "name": name or "Close AI"},
+        "to": [{"email": parseaddr(str(msg["To"]))[1]}],
+        "subject": str(msg["Subject"]),
+    }
+    for kind, field in (("plain", "textContent"), ("html", "htmlContent")):
+        part = msg.get_body((kind,))
+        if part is not None:
+            payload[field] = part.get_content()
+    request = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"api-key": BREVO_API_KEY, "content-type": "application/json", "accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=10):  # raises on any non-2xx answer
+        pass
 
 
 def _send_via(host: str, port: int, user: str, pwd: str, msg: EmailMessage) -> None:
     """Send through one host:port. Port 465 = implicit SSL; others = STARTTLS.
     Short timeout so a blocked port fails fast and we can try the next one."""
-    if int(port) == 465:
+    if BREVO_API_KEY:
+        _send_via_api(msg)
+    elif int(port) == 465:
         with smtplib.SMTP_SSL(host, port, timeout=6) as server:
             server.login(user, pwd)
             server.send_message(msg)
